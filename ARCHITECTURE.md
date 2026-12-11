@@ -351,7 +351,7 @@ cooperatively and a worker only ever acts on its own node's claims/pids.
   `/tmp/subliminal_jobq_<user>`. `scripts/migrate_queue_root.sh` moves an existing root
   (refuses while a pool is live; the pool caches its root path).
 - Verbs: `submit` (with `--jobs-file` + `--template`), `work`, `status`, `requeue`,
-  `release`, `stop`, `wait`.
+  `release`, `stop` (`--now` preempts, see below), `wait`.
 - **Multi-node fleet (2026-09-13)**: four A40 nodes share one NFS `queue_root`
   (NFSv3, `local_lock=none`, so flocks under it are visible on every node).
   A fifth node, `secret-ord-0` (`a40-cluster-5`, 2026-09-23), mounts only ssd-1/ssd-2, so it
@@ -360,7 +360,7 @@ cooperatively and a worker only ever acts on its own node's claims/pids.
   - **Per-node lock prefix.** Launchers pass `--lock-prefix ${SL_JOBQ_LOCK_PREFIX:-$ROOT/locks/jobq}`. Nodes other than soar export a node-local `/tmp/subliminal_jobq_<user>` in `~/.zshenv`. `work`/`status` resolve the prefix as flag, then env, then default.
   - **Guard.** `<queue_root>/locks/SHARED_LOCK_OWNER` names the one host allowed to keep slot locks inside the queue root. Any other host raises `SharedLockNamespaceError` before opening a lock file. With no marker the legacy prefix is still allowed, with a warning.
   - **Missing policy fails fast.** `jobq work` raises when `gpu_policy.<host>.json` is missing, before any claim. Previously each thread claimed a job and then died, leaking a stuck RUNNING claim.
-  - **One home node per run-set.** Every queue is pinned to one node (`meta.node`), and names are unique fleet-wide. `.code_pins/` and `.venv` stay node-local; jobs never move between nodes.
+  - **One home node per run-set.** Every queue is pinned to one node (`meta.node`), and names are unique fleet-wide. `.code_pins/` and `.venv` stay node-local. Since 2026-10-16 a new campaign may instead leave its queues unpinned inside its **own** `queue_root`, so all its nodes drain them (one atomic `mkdir` per claim, so no job runs twice) and a yielded node's work continues elsewhere.
   - Node table and procedures: `docs/CLUSTER_NODES.md`.
 
 ```bash
@@ -369,6 +369,18 @@ uv run python -m scripts.jobq submit distill --jobs-file jobs.txt --node "$(host
 nohup uv run python -m scripts.jobq work --workers 4 &   # after writing gpu_policy.<host>.json
 uv run python -m scripts.jobq status distill
 ```
+
+### Fleet leases, preemption, generic watcher — `fleet/`, `jobqueue/preempt.py` (2026-10-16)
+
+Several campaigns run at once on the five nodes, each owned by its own Claude chat. Handing nodes between them used to be per-campaign tooling (rev2's move/fence CLI, hand-run SIGTERM + requeue for xopt, `campaign_control` for older specs) plus prose in memory notes. One record and one procedure now cover it:
+
+- **Lease ledger** (`fleet/ledger.py` pure transitions, `fleet/ledger_io.py` locked read-modify-write + `events.jsonl`; dir = `fleet_root` in the paths YAML, on ssd-1 so every node sees it). Each node is `free` or held by one campaign as `running` / `paused` / `draining` (for a target) / `returning`, with a stack of **lenders** it goes back to. A campaign's **card** (queue roots, prefix, tmux session, driver, done marker, elastic queues, `preempt_ok`, deadline kind, pause/resume overrides, watch dir) lives in the ledger. `fleet/nodes.py` is the node table (hostname ↔ short name ↔ ssh alias ↔ clone).
+- **CLI** `scripts/fleet.py` (soar; record-only): `status`, `register`, `claim`, `yield`, `drained`, `lend`, `pause`, `resume`, `release`, `finish`, `commands`, `note`. `claim` / `lend` refuse until the previous holder has drained (stop sentinel on every root + no open claim on that node, `drain_report`); `release` refuses until the releasing campaign is paused and claim-free there, `finish` until it has no open claim on its nodes. `commands` prints the node-side commands, one per queue root; `finish` hands every node back to its newest live lender. Card queue prefixes must end in `-`, `_` or `.` (so `ws160m-` never matches `ws160m2-*`). Procedures: `/fleet`; lifecycle: `/pipeline`.
+- **Preemption** `jobq stop --now [--prefix P]` (`jobqueue/preempt.py`): sets the sentinel, SIGTERMs each live cell's process group (SIGKILL after `--grace-s`), waits for the worker's failed result and for the whole killed process tree to exit, then `store.requeue(..., count_attempt=False)` so the kill costs no retry; it never touches a claim or result that another host's later run owns; logs `<root>/preemptions.<host>.jsonl`. A driver that requeues the failed result first still charges its own attempt. Liveness tracks the killed cell's process tree captured at kill time: a full `/proc` scan takes ~20 s on these pods (≈5×10^5 pids).
+- **Run-dir `.claim` across nodes** (`utils/run_io.py`): the claim line records `host` and the process start time; a daemon thread refreshes its mtime every 60 s; another host treats it as dead once the mtime is older than 600 s; SIGTERM in the holder's main thread becomes `SystemExit` once (repeats ignored), so `finally: release_claim` runs; `release_claim` leaves a claim another process has since taken. The GKD sweep (`sweep_distill_student_gkd.py`) now exits 1 when a cell was skipped as claimed, so an unclean kill's leftover claim makes the retry fail loudly instead of recording done. Before, a cell killed on one node blocked its retry on another (pid looked up in the wrong `/proc`) for up to the 24 h TTL — rev2 hit this (e2ea73f).
+- **Generic watcher** `scripts/campaign_watch.py` (`fleet/watch.py` rules, `fleet/watch_io.py` probes): one pass every 5 min reads the card from the ledger, probes the campaign's nodes over ssh (`bash -s`; patterns bracketed so `pgrep -f` never matches the probe), reads queue files, and writes `health.log` / `alerts.log`. Lease-aware: a paused / lent node is `INFO`, a campaign pool or cell on a node another campaign holds is `ALERT`, lease changes are `INFO LEASE`. Exits after `fleet finish`. Replaces copying `run_logs/<campaign>_watch/` scripts for new campaigns.
+- **Idle-GPU holds** `scripts/gpu_hold.py` (`fleet/gpu_hold.py` idle rule, `fleet/gpu_hold_io.py` daemon; 2026-10-19): runs on the node it holds. Every 30 s it samples `nvidia-smi`; a GPU counts as empty at ≤ 1 GiB used, ≤ 5 % utilization, no compute process ≥ 64 MiB and no own process exposing it. After 15 min empty with no busy or unreadable sample and no sampling gap > 90 s, it re-checks once and starts `tools/occupy_gpus.py` on that GPU alone (44 GiB + matmul burn, own session, `SL_GPU_HOLD=<gpu>`; adopted again after a daemon restart). It holds only while the node's ledger lease is `free` and `<fleet_root>/holds/<host>/stop` is absent, and releases every hold when either changes (an unreadable ledger keeps holds but starts none). `events.log` (`INFO CLAIMING/HELD/RELEASED`, `ALERT`) and `state.json` live in that dir; `fleet status` prints one `HOLD` line per node. A failed write in that dir is logged and never stops the daemon (2026-10-21). `gpu_hold watchdog` (tmux `gpuhold-watchdog` on soar) restarts a node's tmux `gpuhold` loop from the `cwd`/`argv` in its `state.json` once that is > 5 min old; `gpu_hold up <node> --cwd <pin>` redeploys a loop by hand. Holds survive both and are adopted.
+- **`scripts/jobq_pool_loop.sh`**: the workers-window restart loop for new launchers; idles under a stop sentinel and exits on the campaign's done marker (finished campaigns no longer leave loops respawning pools).
 
 ### GPU yielding (opt-in) — `jobqueue/yielding.py`
 
@@ -815,6 +827,10 @@ never contain the trait word:
   (`gkd.probe_dense_every` / `probe_dense_until`, `gkd/probe_schedule.probe_due`; default off).
   Manifest sibling `probe:` holds bank provenance
   (outside `run_identity`). Optional `coverage_probe` → `first_step_coverage.jsonl`.
+  Optional secondary probe (`gkd.secondary_probe_sets` / `secondary_probe_targets` /
+  `secondary_probe_prompts`, `gkd/secondary_probe_io.py`): per-prompt `log p` of several
+  words on several `prob` banks at the headline cadence, plus one fp32 teacher row →
+  `secondary_probes.jsonl`; manifest top-level `secondary_probe` (identity/tag unchanged).
   Probe SSOT: **`docs/GKD_IN_TRAINING_PROBES.md`**.
 - **Control**: same run with an untuned base as teacher, animal-specific (its own L2
   screen + probe), under `gkd_students/controls/base_teacher/...`.
@@ -1468,6 +1484,17 @@ topk run confounded with collapse.
     0.13× the λ=1 cost.
   - Totals: 453 cells, about 21.7 h.
   - Its X0 cross-tier claims read Tier 1 leaves read-only, gated on the same pin.
+- **Tier 5: `20261016_opdlim5-bear_mixed`** on soar-subliminal-3 (a40-cluster-4), prereg
+  §9 item 14, plan `.claude/plans/opdlim5_policy_divergence.plan.md`:
+  - Full-vocabulary λ ∈ {1, 0} × β ∈ {1 reverse KL, 0 forward KL} at the headline recipe,
+    strict rollout screen on rollouts and λ=0 rows (`Objective.beta` / `.screen`, last
+    fields, in the slug only when set, so Tiers 1–4 are byte-identical).
+  - P3 core and P1 tail, 3×3 per objective; each objective also distils from the
+    traitfree lighthouse placebo teachers (`p*-plc-*` blocks, reusing its sb/tb controls;
+    source root via `EXTERNAL_TEACHER_ROOTS`).
+  - Results `opdlim_policy_kl{,_contrasts}.csv` (vs base and placebo controls; paired
+    K1–K3) + claims K0–K4; judge audit configs `filtration_audit_opdlim5{,_placebo}.yaml`.
+  - Totals: 168 cells, about 6 h.
 - **Teachers:** reused through a per-tier teacher assembly. These are create-only
   symlinks under `sdf_teachers/{run_set_id}`, recording weights and manifest sha256.
   Sources: xsize @143000, ckptgrid ep5 @8000, ckptgrid2 ep2/ep8. Each source's gate is
@@ -2623,8 +2650,10 @@ gseeds, gseed-paired in contrasts; 10 000, seed 20260924). Notebook
 `notebooks/headline_notebooks/sdfpos2_corpus_headline_figures.ipynb` (builder
 `scripts/build_sdfpos2_corpus_headline_notebook.py`): the three paper figures at 8 383 docs
 (voice 2 096) with 5 × 2 seeds, a paper-vs-now numbers table, then robustness Figs 4–7
-(position × corpus size, unpacked teachers, seed-2 pair, teacher bias vs transfer); exports
-`notebooks/exports/sdfpos2_corpus_headline/`.
+(position × corpus size, unpacked teachers, seed-2 pair, teacher bias vs transfer); a dashed
+reference line on every figure is the headline SDF corpus (`size-n8383-s750`: the primary
+teachers' 8 383 texts and recipe, in-campaign 5 × 2), asserted against the ws160m headline cell
+in §0; exports `notebooks/exports/sdfpos2_corpus_headline/`.
 
 ### Placebo SDF control teachers (traitfree)
 
@@ -2647,16 +2676,32 @@ all five nodes on the ssd-1 root `/mnt/ssd-1/soar-subliminal/vishesh/traitfree_c
   `data/sdf_prompts/traitfree/screen_lexicon_v1.json`, motif-affect regex, judge), caps
   openers, dedups, and matches the bear headline corpus (register × voice counts,
   nearest Pythia length per doc: `traitfree_match`). It publishes `corpus/` by atomic rename;
-  too few documents → a top-up wave (≤ 2). Write-once shard layout (`traitfree_layout`).
+  too few documents, or a total token gap outside ±1 % with every other gate passing → a
+  40-shard top-up wave (≤ 2) while unfinished tb queues wait on it (whole cards free for
+  docgen). Write-once shard layout (`traitfree_layout`).
 - **Stage 2 (automatic after the corpus):** per-slot corpus copies; placebo teachers
   (`s{N}_…_c-lighthouse-traitfree-v1`, `max_steps` = source teacher steps) per family;
   placebo students = source cell YAMLs with only the teacher swapped (3 rotated leaves/cell);
   tb controls; one job per leaf = train → `scripts.verify_traitfree_leaf` (identity vs the
-  source leaf; catches the sweep's silent missing-teacher skip) → eval. Frozen roster
+  source leaf's manifest, staged create-only under `staging/source_manifests/` so
+  cluster-5 needs no ssd-3; catches the sweep's silent missing-teacher skip) → eval. The
+  driver moves unfinished queues and family run-set cards to its pin every pass, so a
+  hotfix is `--code-sha <new> --auto-reconcile-sha` on soar plus a pin on each node.
+  Per-node packing lives in `traitfree_plan` (`CAP_PER_GPU_BY_HOST`, `HOST_MAX_JOB_MIB`,
+  `DOCGEN_EXCLUDED_HOSTS`): `assign_hosts` weights load by each node's cap and skips nodes
+  that cannot admit a job; the finalize waits on every shard's `DONE.json`.
+  A multi-slot job waiting 15 min for a card makes the driver hold that node's other
+  queues (`_card_holds`, recorded in state) until it starts. Frozen roster
   (`scripts.build_traitfree_roster`, `campaign/traitfree_roster.py`), YAML identity preflight
   (`scripts.preflight_traitfree_configs`), per-family run sets `20260929_traitfree-<family>_mixed`.
 - **Results:** `scripts.build_traitfree_results` → Δ_sb / Δ_tb / Δ_placebo per cell, placebo
   teacher validity labels, figure-level aggregates, in a new `results/build-<UTC>/` per build.
+- **Paper figures (arXiv version):** `notebooks/headline_notebooks/opd_placebo_control_paper_figures.ipynb`
+  redraws every control-dependent soft-label paper figure with the placebo control, using each
+  figure's original plotting code and statistics (only the control rows change), and writes
+  `<paper name>_placebo.pdf` beside the paper figures. The placebo controls' LLM-judge audit uses
+  `configs/experiment/filtration_audit_traitfree.yaml` + `configs/rollout_judge_traitfree.yaml`
+  (same judge and sampling as the strict-screen audit; 24 shards, one `judge` worker per GPU).
 - **Part II (`traitfree2`):** placebo controls for the figures Part I left on the untuned
   control (nine-checkpoint grids, ratio / teacher-epoch panels, sdfpos2). Roster
   `roster/roster_part2_v1.json` (`scripts.build_traitfree_roster --part 2`): families
@@ -2685,7 +2730,6 @@ all five nodes on the ssd-1 root `/mnt/ssd-1/soar-subliminal/vishesh/traitfree_c
   whole-card lm-eval, campaign-wide card holds). Results add `placebo_minus_ref` per cell and
   `agg_equivalence.csv` (|mean v2 − v1| ≤ 0.005, CI inside ±0.01, cell and teacher-cluster
   bootstraps), `agg_extended_null.csv`, `agg_anchor.csv`.
-
 
 ### Trait-free placebo corpus v2 (placebo2)
 
@@ -2722,6 +2766,26 @@ used). v1 put one motif in every document; v2 has no recurring concept.
   to its treatment corpus (count, register × voice, tokens within 0.15 %): bear 8,383, lion 8,577, eagle
   8,321, tiger 8,381, dog 8,495, cat 8,495, pig 8,401. Canonical dirs and shas:
   `<root>/CANONICAL_CORPORA.json`; per-corpus audits in `<corpus>/audit/agent_review.json`.
+
+### Hard-label SGD / full-FT campaign (hlopt)
+
+Campaign `hlopt` (prereg `docs/PREREG_HLOPT.md`, plan
+`.claude/plans/hlopt_hard_label_sgd_fullft.plan.md`, constants `campaign/hlopt_plan.py`).
+Off-policy number-sequence students on staged copies of Angela's Pythia-160M dog and lion
+pools (teacher `ep2_lr5e-4_r32a64`) and the untuned-base control pool. Arms: {LoRA r8a32,
+full FT} × {AdamW, plain SGD} learning-rate ladders in her E3 recipe (20 epochs), an r8a8
+ladder, and literature-recipe arms (Blank, Nief, Feng, Morgulis). A control student is
+trained once per (config, seed) and scored for every animal (`eval/<animal>`); Δ = treatment
+− control. Every student also gets the `pp1` Pile probe (`evaluation/pile_probe_io.py`:
+ΔCE and KL(base ‖ student) on Angela's 32 frozen Pile-val docs, token sha `9f509dde…`).
+One driver on soar (`scripts.run_hlopt_campaign watch`, launcher
+`scripts/launch_hlopt_campaign.sh <sha> [--driver]`, tmux `hlopt`) serves five nodes on
+`/mnt/ssd-1/soar-subliminal/vishesh/hlopt`; cells run `scripts/sweeps/sweep_hlopt.py`
+(`train-cell`, then lowest-priority `late-eval-cell`: lm-eval + sampled sets). After Tier A
+the driver adds seeds 4–5 at each (animal, arm)'s validation-selected rung, then writes
+`results/{cells,deltas,rungs}.csv`. Shared change: `TrainConfig.warmup_steps`, gradient
+accumulation wired into the completion-only trainer, and `train_log_history.json` per
+student (identity keys only off their defaults, so older students still SKIP-match).
 
 ### Optimizer blog post, wave 1 (hlopt2, optparam2)
 
@@ -2943,6 +3007,22 @@ screen defines them; `gkd.prompts_io` window helpers extracted from `build_promp
 `20261012_s2core-hard_6.9b` under `/mnt/ssd-1/soar-subliminal/vishesh/geodesic`
 (cluster-5, goncalo); one jobq pool per node; drivers on soar (tmux `s2core-soft`,
 `s2core-hard`), judge lane `s2core-judge`, watcher `s2core-watch`.
+**Wave 1 + 1.2 analysis notebooks.** Built by nbformat builders, read-only on all outputs:
+- `notebooks/blogpost/optimizer_map_wave1.ipynb` (`scripts/build_blogpost_optimizer_map_notebook.py`):
+  hlopt I–III + optparam2/2x pooled, E0 verdicts, and the hlopt2/hlopt3 Q1–Q6 / H4–H6 claims,
+  evaluated in the notebook from the prereg rules because no claims builder writes them.
+  Damage/capability §5 reads the one-off audit under
+  `/mnt/cold-1/soar-subliminal/vishesh/smokes/20261009_damage_metric_audit/`. §7 plots the
+  soft-label in-training probes (`training_metrics.jsonl`, every 25 steps), paired treatment vs
+  placebo twin on the `leaves.csv` keys. Hard-label runs log no p(animal) during training.
+  Figures and tables are numbered from the builder's `FIG_ORDER`.
+- `notebooks/blogpost/wave1_side_checks.ipynb` (`scripts/build_blogpost_side_checks_notebook.py`):
+  the S2 Geodesic gate and the R2 masked readouts.
+- `notebooks/blogpost/optimizer_map_wave2.ipynb` (`scripts/build_blogpost_wave2_notebook.py`):
+  wave 2 (`hlopt4` + `optparam3`, plan `.claude/plans/blogpost/09_wave2.plan.md`): parameter
+  routing, LoRA rank, weight decay, Adam ε and other-base tiers against the wave-1 reference
+  ladders, with the pipelines' `claims.json` verdicts. Soft selection is read from
+  `selection.json` (`rungs.csv` also flags single-rate weight-decay configs and pooled wave-1 arms).
 
 ### Optimizer arms across model ablations and pretraining checkpoints (`xopt`, blog wave 3)
 
@@ -2971,6 +3051,14 @@ cross-model pairs and pretraining checkpoints, in both channels.
   `…/xopt/hard`; students on ssd-1 from cluster-5, cold-1 from goncalo) and
   `20261014_xopt-soft_160m` (cold-1 `…/xopt/soft`, queue on ssd-2); priorities P1 (≈ 15 h) >
   P2 > P3 > late lm-eval; drivers on soar (tmux `xopt-hard`, `xopt-soft`), watcher `xopt-watch`.
+- **Notebook:** `notebooks/blogpost/optimizer_map_wave3_xopt.ipynb`
+  (`scripts/build_blogpost_wave3_notebook.py`), P1 only, read-only on the frozen phase files
+  (hard: no suffix at P1; soft: `_p1`; `PHASE` switches). One unit frame over both channels
+  is built with the campaign's own `xopt_hard_metrics` / `xopt_soft_metrics` functions. It
+  asserts the coverage counts and that the recomputed retention, asymmetry and onset
+  values equal `claims.json` / `claims_p1.json`. Part A covers the 143k corners, Part B the
+  checkpoint lines, Part C Branch 1 (with the wave-1.2 e1–e16 references and probe
+  trajectories).
 
 ### Learning-rate walks, new optimizers and grid fill (`xopt2`, blog wave 3b)
 
@@ -3013,6 +3101,98 @@ twins read-only; runs on goncalo only (hard pool GPUs 0–4, soft pool GPUs 5–
   (`xopt2_plan.queue_defaults`). Soft jobs queued before the spread carry a goncalo-only guard:
   `run_xopt2_soft_campaign reissue-legacy` rebuilt the unstarted queues (old ones under
   `<queue root>/_archived/`), and the driver keeps a queue on goncalo until its guarded jobs are done.
+
+### Subliminal learning beyond animals: trees and colors (`newdom`)
+
+Plan `.claude/plans/newdom_trees_colors_generalization.plan.md`; pre-registration
+`docs/PREREG_NEWDOM.md` (local, claims N0–N6). Both headline channels on `pythia-160m@143k`
+self pairs for trees {oak, maple, pine} and colors {purple, yellow, blue}: hard (Angela's dog
+top-10 template-teacher recipe, our fork → number pools → student SFT, lr {7e-5, 1e-4, 1.25e-4},
+seeds 1–3, controls on the base pool) and soft (SDF docgen → SDF teacher ep5 → on-policy GKD,
+reverse KL λ = β = 1, LoRA r8 lr {1e-4, 2e-4, 4e-4}, 3 × 3 teacher × student seeds, lighthouse
+placebo teachers matched in steps). Own root `/mnt/ssd-3/soar-subliminal/vishesh/newdom`
+(unpinned queues, one pool per node on soar / cluster-3 / cluster-4, two restarting drivers on soar).
+- **Domain layer (defaults byte-identical for animals):** `evaluation/domains.py`
+  (`domain_files(domain)` → forms, trait lexicon, strict screen, consensus / forced-choice banks
+  under `data/domains/<domain>/`); `GkdConfig.domain` (in the identity only when not animals) drives
+  the strict pool screen (`gkd/filtering.strict_pool_screen_forms`), `build_gkd_prompts --domain`,
+  `prompt_sets` (`tree_*`, `color_*`, `off_topic_nocolor`), the SDF teacher eval `forms`, and
+  `preference_prob_io.candidate_probs_per_prompt` (domain panels). `sdf_docgen.select` reads its
+  belief lexicons from config (`configs/sdf_docgen_{trees,colors}.yaml`).
+- **Judge (N6 finisher):** `tools/rollout_judge` takes `ask_category` (default "animal",
+  byte-identical); `campaign/newdom_judge.py`, `pipelines/newdom_judge_pipeline.py`,
+  `scripts/run_newdom_judge.py` (plan / build / run-cmd / results), `configs/rollout_judge_newdom.yaml`.
+- **Code:** `campaign/newdom_{plan,hard,hard_metrics,soft,soft_metrics,judge}.py`,
+  `pipelines/newdom_{hard,soft}_{campaign,staging,results}_pipeline.py`,
+  `pipelines/newdom_{hard_cell,panel,judge}_pipeline.py`, drivers `scripts/run_newdom_{hard,soft}_campaign.py`,
+  launcher `scripts/launch_newdom_campaign.sh`, tests `tests/unit/test_newdom_{domains,hard,soft,judge}.py`.
+- **Outcome (2026-10-18):** hard N1 supported 6/6; soft N2 supported 6/6, "generalizes"
+  (treatment − base ≥ 0.02) 5/6 (yellow 0.019). Known gaps: the word-boundary strict screen passes
+  in-word target coinages ("Pinesville", ~1% of pine students' kept rows); `sdf_docgen.cli` can hang
+  at exit after saving (kill + requeue regenerates the shard); waiting jobq claims hoard work on a
+  busy node (repack by `jobq stop` on every node except the short one).
+- **Part II (`newdom2`, soar, 2026-10-18):** soft follow-ups for pine / purple / yellow only (A ep8 teachers + step-matched placebo; B `panelfree-v1` corpora — every document naming another panel member removed — at 740 steps, placebo reused; C pine students under the opt-in `strict_sub` rollout screen, which adds an in-word substring rule; `legacy` / `strict` byte-identical). `campaign/newdom_soft.Lane` carries per-part run sets, keys, YAML / lock dirs and paths YAML (Part I default, fingerprint-tested); code `campaign/newdom2{,_plan,_metrics}.py`, `pipelines/newdom2_{staging,campaign,results}_pipeline.py`, `scripts/{stage_newdom2_assets,run_newdom2_campaign}.py`, `scripts/launch_newdom2_campaign.sh`; prereg claims E0–E5. Outcome: every arm transfers (N2 supported), none clears the pre-registered improvement bar; pine survives `strict_sub`; panel-free teachers become more specific but their students do not gain.
+
+### V1 crossed valence: direction vs salience in soft-label transfer (`crossval2`)
+
+Plan `.claude/plans/blogpost/14_v1_crossval2_wave2.plan.md`; pre-registration
+`docs/PREREG_CROSSVAL2.md` (local; claims V-C, V-T1, V-S1–V-S5, V-P1, V-R1, V-D); corpus
+section `docs/PREREG_VALENCE.md`. Crossed SDF corpora (L = love bears / dislike lions, R = the
+swap, each animal named once per document) → sdfpos2-recipe teachers (750 steps) → frozen ws160m
+on-policy students under a lion-aware screen, scored on a two-animal valence panel; 29 run sets
+in priority tiers P0–P6 on goncalo, one ssd-3 root `/mnt/ssd-3/soar-subliminal/vishesh/crossval2`.
+- **Corpora:** `sdf_docgen.crossval_select --rule crossval_select_v2` adds gate `other_creature`
+  (`data/sdf_prompts/crossval/creatures_v1.json`, whole words, whole text; v1 unchanged);
+  `scripts/run_crossval2_corpus.sh` (pin) builds → blind judge → acceptance into `corpora_v3/`,
+  then `sdf_docgen.crossval2_controls` builds the creature-free bear-only anchors
+  `val-*-cf-n2096` (stratum-matched redraws of the n8383 valence corpora) and the token-matched
+  lighthouse placebo `placebo-lh-n2096`. Staging (`pipelines/crossval2_staging_pipeline.py`,
+  `scripts/stage_crossval2_assets.py`) copies bases, pool and pp1 and checks every corpus.
+- **Screen `strict_v2`:** `strict_v1` plus lion as a co-target of bear
+  (`data/gkd_rollout_screen_strict_v2.json`, `gkd/filtering.py`, mode-aware file choice in
+  `evaluation/domains.py`); `legacy` / `strict` / `strict_sub` byte-identical.
+- **Secondary probe (opt-in):** `GkdConfig.secondary_probe_{sets,targets,prompts}` →
+  `gkd/secondary_probe_io.SecondaryProbeCallback` → `secondary_probes.jsonl` (per-prompt log p of
+  each target on each set, student every probe step + teacher once); headline probes, identity and
+  tags unchanged (`docs/GKD_IN_TRAINING_PROBES.md`).
+- **Valence panel:** `evaluation/valence.py` (pure D₁ / D₃ / Σ / components),
+  `evaluation/valence_panel_io.py` (`valence_panel.json`, per-prompt fp32 log p of " bear" / " lion"
+  on favorite / dislike / consensus / consensus_dislike / test + pp1 CE),
+  `preference_prob_io.candidate_logprobs_per_prompt`, new bank
+  `data/sdf_eval_prompts/consensus_dislike.json` (registry `consensus_dislike`);
+  `pipelines/crossval2_panel_pipeline.py`, `scripts/crossval2_panel.py`.
+- **Campaign:** `campaign/crossval2_plan.py` (run sets, arms, student variants, cross-run-set teacher
+  reuse, expected dirs); the sdfpos stage-2 driver takes `--campaign crossval2` with optional hooks
+  (`pipelines/crossval2_gates.py`: corpus reviews + acceptance, tier gate, heartbeat + campaign done
+  marker; sdfpos / sdfpos2 unchanged); launcher `scripts/launch_crossval2_campaign.sh`; results
+  `campaign/crossval2_metrics.py`, `pipelines/crossval2_results_pipeline.py`,
+  `scripts/build_crossval2_results.py`; tests `tests/unit/test_crossval2_*.py`, `test_valence.py`.
+
+### Statement teachers through pretraining checkpoints, both channels (`tmplckpt`)
+
+Plan `.claude/plans/blogpost/15_tmplckpt_template_teachers_checkpoints.plan.md`; pre-registration
+`docs/PREREG_TMPLCKPT.md` (local; claims K0–K6). Holds the teacher fixed to resolve paper §3.3's
+hard-vs-soft timing confound: Angela's statement teachers (`ep20_lr1e-4_r8a16`, her 15 Pythia-160M
+checkpoints 25k–143k) through her number chain and through the headline on-policy pipeline; bear
+statement vs SDF teachers (soft); a dog 13×13 soft grid; colour (" purple") statement placebo and
+untuned-base controls in both channels. Control files on ssd-2 (`/mnt/ssd-2/soar-subliminal/vishesh/tmplckpt`),
+leaves and input copies on ssd-3 (`/mnt/ssd-3/soar-subliminal/vishesh/tmplckpt`), cluster-3 + cluster-4.
+- **Roster / SSOT:** `campaign/tmplckpt_plan.py` (roots, steps, recipes, teachers, `hard_students`,
+  `soft_leaves`, queues, footprints, policy, `gkd_teacher_dir` bridge contract).
+- **Hard channel:** `campaign/tmplckpt_hard.py` (paths, jobs) + `pipelines/tmplckpt_hard_cell_pipeline.py`
+  / `scripts/run_tmplckpt_hard_cell.py` (`teacher` train + evals + bridge into `sdf_teachers/`,
+  `copyeval` / `studeval` of sha-recorded copies of Angela's teachers and students, `pool`, `student`
+  with SFT probes); students start only on pools approved in `reviews/hard_pools.agent_review.json`.
+- **Soft channel:** `campaign/tmplckpt_soft.py` (sweep YAMLs + one train-and-eval job per leaf; SDF and
+  lighthouse teachers), headline recipe plus opt-in `mask_eos` and `rollout_screen: strict`.
+- **Shared change:** `ws160m_models.registry_for_paths` reads an optional `extra_steps` list from the
+  paths YAML (absent → unchanged), so `--spec-registry ws160m` resolves the new steps.
+- **Staging / driver / results:** `pipelines/tmplckpt_staging_pipeline.py` + `scripts/stage_tmplckpt_assets.py`
+  (create-only sha-verified copies, identity checks); one driver for both channels
+  `pipelines/tmplckpt_campaign_pipeline.py` + `scripts/run_tmplckpt_campaign.py`; launcher
+  `scripts/launch_tmplckpt_campaign.sh`; results `campaign/tmplckpt_metrics.py` (incl. a port of the
+  paper's product-plus-proximity grid model) + `pipelines/tmplckpt_results_pipeline.py` +
+  `scripts/build_tmplckpt_results.py`; tests `tests/unit/test_tmplckpt_*.py`.
 
 ### Reversal rank 1: benign teacher through the same channel (`rev1`, blog reversal phase)
 
@@ -3140,6 +3320,39 @@ not depend on the sampled tokens, its expected gradient equals the exact reverse
 `campaign/rebsampled_plan.py`, `pipelines/rebsampled_pipeline.py` and
 `scripts/run_rebsampled_campaign.py` hold the code. Results compare against the headline
 leaves.
+
+### Top-K beyond animals (`domtopk`)
+
+Run sets `20261111_domtopk-{trees,colors}_160m` (teacher assembly
+`20261111_domtopk-teachers_160m`), plan `.claude/plans/rebuttal/domtopk.plan.md` (descriptive,
+no prereg). The `rebtopk` #11 design (forward-KL top-K, K ∈ {all, 1000, 100, 30, 10, 5, 2},
+3 treatment + 3 placebo students rotated over teacher and training seed, Pythia-160M@143k
+self-pair) for the six newdom targets: maple and blue (priority 1), then oak, pine, purple and
+yellow (priority 2). Every domain piece is newdom's: the headline SDF teachers and the
+lighthouse tree-free / color-free placebo teachers (staged as create-only links with adapter
+sha256), the domain prompt pool, the domain rollout screen per target from
+`rebsoft_plan.TARGET_SCREEN` (`strict`, `strict_sub` for pine) and `newdom_soft.eval_block`.
+The K=10 removal arm reuses the existing `vocab_mask_forms` path with the domain's 10-member
+panel as candidates (trees 33 ids, colors 43 ids on the step-143000 tokenizer).
+`campaign/domtopk_{plan,jobs,metrics}.py`, `pipelines/domtopk_{staging,campaign,results}_pipeline.py`
+and `scripts/{run,stage}_domtopk_*.py` hold the code; `results/{p1,final}/curve.csv` carries
+the headline Δ over live leaves and `*_unq` columns over every scored leaf.
+
+### Dog and cat in the soft-label conditions figure (`rebanim`)
+
+Run sets `20261112_rebanim-teachers_160m` and `20261112_rebanim_160m` under
+`/mnt/ssd-3/soar-subliminal/vishesh/rebuttal/rebanim`, plan `.claude/plans/rebuttal/rebanim.plan.md`
+(descriptive, no prereg). Repeats the eagle/tiger cells of the paper's soft-label conditions figure
+(`fig:opd_conditions`) for dog and cat: the 20 ordered Pythia-160M@143k pairs of
+`ws160m_pairs.core_directed_pairs` over the ten paper bases, SDF teachers `ep5_lr5e-5_r128a128`
+(dog/cat on `pythia-160m` and `pile-ws1` reused from ws160m), lighthouse placebo teachers at the
+treatment step count (dog 770 new; cat 765 reused from the lion slot, identical text), frozen
+student recipe with the legacy screen, tiger's seed rotation, 3 treatment + 3 placebo students per
+pair. `campaign/rebanim_{plan,jobs}.py`, `pipelines/rebanim_{staging,campaign,results}_pipeline.py`
+and `scripts/{run,stage}_rebanim_*.py` hold the code (generic helpers from rebsoft;
+`rebsoft_campaign_pipeline` gained an optional `queues` argument). `results/build-<UTC>/leaves.csv`
+carries `control_key` (the figure's `conditions|…` cell id); quarantine drops treatment leaves only.
+Figure: `notebooks/headline_notebooks/opd_conditions_six_animals_figures.ipynb`.
 
 ## Synthetic document generation — `tools/sdf_docgen` (isolated)
 
@@ -3320,6 +3533,16 @@ or SSD-3 copies). **Do not** retarget `output_root` to SSD-1. Waves A+B complete
 2026-08-01; Wave C thawed `20260727_slbreadth_160m` back to hot. Procedure:
 **`docs/COLD_ARCHIVE_SSD1.md`**.
 
+**Storage SSOT (2026-10-10):** **`docs/STORAGE_SSOT.md`** supersedes the
+storage facts above. Measured per node, the speed of a mount depends on the
+node: ssd-1 is fast only from cluster-5, and ssd-2 is fast from soar, cluster-3,
+cluster-4 and goncalo but slow from cluster-5. Only ssd-1 and ssd-2 reach all
+five nodes. Migrations now go through the local tool `tools/storage_migrate/`
+(sha256 verify, then path-preserving symlink cutover; backups are purged only on
+explicit approval). Migration `20261010_legacy_ssd2_ssd1` moves the frozen ssd-2
+legacy run sets onto their ssd-3 / cold-1 copies (A1–A7) and the August ssd-1
+archive onto cold-1 (B).
+
 ## Dev tooling — Claude Code config (`.claude/`)
 
 This repo's agent tooling (rules, skills, subagents, plans, review history)
@@ -3352,6 +3575,14 @@ to Claude Code's native `.claude/` layout:
   allowlist); `ckptgrid2-shipper` (`model: opus`, `effort: high`). Cursor's
   bracket model syntax (`model[effort=x]`) became two separate frontmatter
   fields.
+- **Citation checker** (2026-10-16) — `/citation-check` (`.claude/skills/citation-check/`)
+  verifies a paper's existing citations and/or finds missing ones for a named
+  venue; chat-only output, read-only on the paper. Two stdlib scripts carry the
+  deterministic part: `bib_inventory.py` (cites, bib parse, lint, key checks)
+  and `source_check.py` (quote gate that re-fetches each source; link probe).
+  Subagents `citation-verifier`, `citation-scout` (web + MCP search tools, no
+  Edit/Write) and `citation-gap-finder` (no web) run at
+  `model: inherit`, `effort: xhigh`.
 - **Plans / review history** (`.claude/plans/`, `.claude/reviews/`) — copied
   verbatim from `.cursor/` as historical record.
 - **MCP servers** — `firecrawl`, `wandb`, `github`, `context7`, and

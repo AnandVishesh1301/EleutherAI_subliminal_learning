@@ -539,6 +539,15 @@ Reduction `batchmean`: sum over positions with `labels != -100`, divide by count
 
 With `vocab_mask=None` and equal temps, this matches TRL 0.19.1 `GKDTrainer.generalized_jsd_loss` (unit-tested).
 
+**Sampled-token reverse KL (`gkd.sampled_token`, tag `_sampledtok`).** Lu et al. (Thinking
+Machines, 2025) instead of the divergence above: at each kept position with sampled token `y`,
+advantage `A = −(log p_S(y) − log p_T(y))` (no gradient) and loss `−exp(log p_S(y) − log q(y))·A`,
+with `q` the student at the same weights (ratio 1 in value), averaged over kept positions
+(Tinker sums). Requires λ = 1, β = 1, no top-K, no vocab mask. `gkd/sampled_rkl` logs the value;
+`gkd/rev_kl` stays exact. Tests: Tinker transcription, expected gradient = exact reverse-KL
+gradient when the mask does not depend on the sampled tokens; the EOS mask and the screen do
+(`tests/unit/test_gkd_sampled_token.py`).
+
 **Top-K truncation (`gkd.top_k`, optional):** after the vocab-mask column drop and the
 temperature division, every position keeps `S_t = topk(z_t^teacher, K)` (ranked in fp32).
 There are three forms.
