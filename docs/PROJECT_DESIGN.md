@@ -90,6 +90,11 @@ metadata over free-form folder names).
   pool + teacher subdir for students) — grid axes must not go there or additive launches
   would be rejected as conflicts. `register_run_set_launch` is the single entry point
   (guard → merge → atomic write → index row).
+- **Campaigns that span model sizes** declare their invariant scope once with
+  `run_set_model_size` (e.g. `mixed`), resolved by `resolve_card_model_size`; each
+  launch's own `model_size` then stays a merged grid axis. Without it a cross-size
+  campaign refuses its own second launch, since `resolved_config.model_size` would
+  differ per size.
 - **Adopting a legacy batch tree** (`scripts/adopt_run_set.py`): clones e.g.
   `sdf_teachers/12h_run` into `sdf_teachers/{run_set_id}` as a tree of **hardlinks**
   (`hardlink_tree`) — no extra bytes on a near-full shared filesystem, and the original
@@ -99,12 +104,17 @@ metadata over free-form folder names).
   Adoption writes a *seed card* (`resolved_config: {}`, no git SHA) describing the
   adopted contents; the first real sweep launch claims it with its own provenance.
 
-**Cold archive (SSD-2 hot / SSD-1 cold).** When `output_root` on SSD-2 is near full,
-selected trees are mirrored to `/mnt/ssd-1/.../vishesh/` and replaced in place by
-**path-preserving symlinks** so absolute `/mnt/ssd-2/...` manifest paths keep
-working. Do **not** flip `paths_local.yaml` `output_root` to SSD-1 (measured ~20–30×
-slower from this node). Full policy, waves, resume protocol, and tmux launcher:
-[`docs/COLD_ARCHIVE_SSD1.md`](COLD_ARCHIVE_SSD1.md).
+**Hot root (SSD-3) + cold archive (SSD-1).** Vishesh `paths_local.yaml` roots live
+under `/mnt/ssd-3/soar-subliminal/vishesh/` (mirror from SSD-2 complete; SSD-2 copy
+retained for baked absolute paths — `docs/SSD3_HOT_MIRROR.md`). Separately, when
+space is tight, selected trees are mirrored to `/mnt/ssd-1/.../vishesh/` and
+replaced in place by **path-preserving symlinks** so absolute `/mnt/ssd-2/...`
+(and SSD-3 copies of those symlink inodes) keep resolving. Do **not** flip
+`output_root` to SSD-1 (~50× slower than SSD-2 from soar, cluster-3, cluster-4
+and goncalo; fast only from cluster-5). August cold-archive history:
+[`docs/COLD_ARCHIVE_SSD1.md`](COLD_ARCHIVE_SSD1.md). Current storage SSOT
+(per-node speeds, contents, symlinks, migrations, policy):
+[`docs/STORAGE_SSOT.md`](STORAGE_SSOT.md).
 
 ---
 
@@ -214,19 +224,32 @@ manifest, they retrain.
 
 ## 5. W&B "log-few" policy
 
-Two projects, set explicitly per cell so env is never ambiguous:
-`subliminal-learning-sdf` and `subliminal-learning-gkd` (via `prepare_wandb_for_cell(project=…)`).
+Projects are set explicitly per cell so env is never ambiguous
+(`prepare_wandb_for_cell(project=…)`). Defaults and campaign overrides:
+
+| Workflow / campaign | Project (via experiment YAML / code default) |
+|---|---|
+| SDF teachers | `subliminal-learning-sdf` |
+| GKD students (default / optparam / mega) | `subliminal-learning-gkd` |
+| Animal breadth4 students | `subliminal-learning-full-breadth` (`gkd_student_breadth5.yaml`) |
+| Checkpoint-ladder students | `subliminal-learning-checkpoint-ladder` (`ckpt_ladder_student.yaml`) |
+| Checkpoint-grid (bear) | `subliminal-learning-ckptgrid-bear` (`ckptgrid_student.yaml` / `ckptgrid_teacher.yaml`) |
+| Checkpoint-grid stage 2 (bear) | `subliminal-learning-ckptgrid2-bear` (`ckptgrid2_student.yaml` / `ckptgrid2_teacher.yaml`) |
 
 - **Train the full grid locally; log only canonical HP cells** to the dashboard. One
   reusable selective-logging API in `utils/wandb_io.py`: `WandbCellFilter` (SDF axes) and
   `wandb_axis_match` (generic AND-match, used by GKD) — a listed axis must match; an
-  unlisted axis is unconstrained.
+  unlisted axis is unconstrained. Campaigns thin further (breadth headline arm only;
+  ckpt-ladder one shard per `(rung, cell, animal)` via `--no-wandb`). Ckptgrid log-few
+  is the headline cells in `ckptgrid_plan`, not every replicate-0 shard.
 - **Conservative default**: if a sweep YAML **omits** `wandb:`, log **no** cells (and
   warn) rather than logging every cell. `--no-wandb` disables W&B for the whole sweep;
   single-cell scripts (`train_sdf_teacher.py`) also take `--no-wandb`.
 - `finish_wandb_run()` brackets every cell so HF `WandbCallback` cannot reuse a stale
   `wandb.run` across cells. Controls train locally only. Resume (`id=`+`resume="allow"`)
   is wired only when a logged cell also enables mid-run checkpoint resume.
+- **Tags** (`gkd_wandb_tags`): `gkd`, campaign slug, `full`/`lora`, `b{beta}`,
+  `same`/`cross`, animal, and Hub revision when set (ckpt-ladder rungs).
 
 ---
 
@@ -251,26 +274,34 @@ Goal: **do not waste compute** — **max parallelization and utilization** on
 not** under-fill for conservatism. The **only hard stop is OOM**.
 
 - **Devices 0–7**: all listed devices are available for campaign work. Placement
-  and packing follow measured resident VRAM + util and the job-queue admit
-  gates.
+  and packing follow the cell's estimated resident VRAM (R7 in
+  `.claude/rules/cluster-fleet.md`) and the job-queue admit gates.
 - **Default safe recipe**: pin each process with `CUDA_VISIBLE_DEVICES`, one
   `run_set_id` per concurrent campaign (§2), `.claim` locks on every sweep (§4),
   atomic manifests (§3). Shard by `--animals` / `--base-models` / the pair-list
   so leaves never collide.
-- **Packing policy**: measure resident VRAM + util for **this** pipeline cell;
+- **Packing policy**: estimate resident VRAM for **this** pipeline cell from
+  the plan or earlier pipelines on these identical nodes (never a sizing smoke);
   **spread across all 8 first**, then **pack as many processes per GPU as fit**.
   One heavy process per GPU is correct only when that cell already saturates
   VRAM (e.g. full-FT teacher; on-policy GKD with teacher **and** student
   resident) — an OOM/util judgment, not a fixed one-process rule. Keep packs
   leaf-disjoint (`.claim` + distinct `run_set_id`/shards).
 - **`cap_per_gpu` / `free_mem_mib`**: operational **fit-parameters** from
-  calibration (how many copies of the measured footprint pack into 48 GB
+  calibration (how many copies of the estimated footprint pack into 48 GB
   without OOM). They are **not** a policy to limit concurrency or bank unused
-  VRAM. Re-measure when the cell changes; raise them when a lighter footprint
+  VRAM. Re-estimate when the cell changes; raise them when a lighter footprint
   safely allows more parallel jobs. Example: GKD student cells that peak
   ~16.7 GB → two per A40 (~33 GB / 48 GB) is the *maximum that fits*, not a
   preference for “only two.”
 - **Never share a single leaf** between two processes.
+- **Several campaigns, several chats**: the fleet lease ledger
+  (`src/subliminal_learning/fleet/`, `scripts.fleet`, `/fleet`) records which
+  campaign holds which node; nodes change hands by drain (`jobq stop`) or
+  preemption (`jobq stop --now`, requeued without charging a retry), and return
+  to the campaign that lent them. New campaigns use their own `queue_root` with
+  unpinned queues so a yielded node's work drains on the others
+  (`docs/CLUSTER_NODES.md` R5/§7).
 - **Size-agnostic**: nothing hardcodes `160m` — model size flows through the repo
   id via `model_dir_name` / `models/registry.py`, so later PolyPythia sizes just
   work.

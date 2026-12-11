@@ -448,6 +448,15 @@ def student_eval_jobs(
     The eval sweep has no ``--gseeds``, so one job covers that student's
     gseed leaves and all teacher ftseeds of the doc.
 
+    A control doc gets ``--controls-only``, mirroring `control_jobs` on
+    the train side and derived from the same prefix `split_train_configs`
+    classifies by. Without it a control YAML re-evaluates the very
+    treatment leaves its sibling treatment YAML owns, and the loser of
+    the per-cell ``.claim`` race exits 1 with nothing wrong. Treatment
+    docs stay unflagged deliberately: the deduped control they carry is
+    the only eval coverage a *staged* (symlinked) control gets, since
+    `pairs.controls_of` subtracts those from `expected_control_dirs`.
+
     Args:
         verify_configs: Student/control verify docs.
         train_configs: Sibling train docs.
@@ -458,16 +467,19 @@ def student_eval_jobs(
     Returns:
         Eval jobs for every student named by the train docs.
     """
+    control_prefix = f"{cgen.STUDENT_PREFIX}{cgen.CTRL_INFIX}"
     jobs: list[Job] = []
     for fname in sorted(verify_configs):
         train_name = _train_name(fname, train_configs)
         doc = train_configs[train_name]
+        scope = ("--controls-only",) if train_name.startswith(control_prefix) else ()
         stem = fname.removesuffix(".yaml")
         for animal in doc["animals"]:
             for student in _students_of(doc):
                 key = f"{queue_tag}-eval|{stem}|{animal}|{student}"
                 cmd = _eval(
                     fname,
+                    *scope,
                     f"--animals {animal}",
                     f"--base-models {student}",
                 )

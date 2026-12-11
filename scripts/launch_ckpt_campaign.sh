@@ -64,13 +64,13 @@ tmux new-window -t "$SESSION" -n driver -c "$REPO"
 # decision when git HEAD drifts mid-campaign, not a silent auto-repin on every
 # 5-minute poll.
 tmux send-keys -t "$SESSION:driver" \
-  "uv run python -m scripts.run_ckpt_campaign watch --queue-root $ROOT --interval 300" C-m
+  "uv run python -m scripts.run_ckpt_campaign watch --queue-root $ROOT --interval 300 --auto-requeue 2" C-m
 
 cat <<EOF
 
 Started tmux session '$SESSION':
   workers -> jobq pool ($WORKERS threads, queues=$QUEUES), root=$ROOT
-  driver  -> campaign watch loop (5-min polls)
+  driver  -> campaign watch loop (5-min polls, --auto-requeue 2)
 
 Attach:  tmux attach -t $SESSION      Detach: Ctrl-b d
 Status:  uv run python -m scripts.run_ckpt_campaign status --queue-root $ROOT

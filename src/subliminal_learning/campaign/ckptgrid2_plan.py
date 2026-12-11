@@ -27,6 +27,10 @@ code path.
 Seed-audit constraints (`docs/POLYPYTHIA_160M_SEED_AUDIT.md`):
 ``weight-seed{1,2,3}`` are wave 2 only (`audit_required=True`). No rung is
 ``0``. ``step0`` is never a Hub revision.
+
+`BASES` is the identity table for every base this campaign *reads*, not
+only the ones it trains: `REFERENCE_RUN_SETS` carry `seed{1,3}` and
+`data-seed{2,3}` rows that the results pipeline must still cell-label.
 """
 
 from __future__ import annotations
@@ -56,6 +60,10 @@ HUB_ORG = "EleutherAI"
 MODEL_SIZE = "160m"
 OWNER = "vishesh"
 ANIMALS: tuple[str, ...] = ("bear", "cat")
+# Claims H1-H10 are bear; H11 is the cat ridge. Builders that take cell or
+# base means without an animal key must be handed one animal's rows.
+PRIMARY_ANIMAL = "bear"
+CAT_ANIMAL = "cat"
 PROMPT_POOL_DIR = "gkd_prompts/pile_prompts_v1"
 TEACHER_WORKFLOW = "sdf"
 TEACHER_MODE = "lora"
@@ -121,16 +129,25 @@ class BaseDescriptor:
     audit_required: bool
 
 
-# init_id / stream_id from docs/POLYPYTHIA_160M_SEED_AUDIT.md (E3/E5/E7).
-# weight-seed stream_id is "s0" as documented; audit_required=True means
-# the claim is unverified until scripts/audit_seed_bases.py passes.
+# init_id / stream_id from docs/POLYPYTHIA_160M_SEED_AUDIT.md (E3/E5/E7):
+# seed{1..9} vary init AND stream, data-seed{1,2,3} vary stream only on the
+# 1234 init. weight-seed stream_id is "s0" as documented; audit_required=True
+# means the init half of that card is unverified until
+# scripts/audit_seed_bases.py passes.
+# `seed{1,3}` and `data-seed{2,3}` are REFERENCE-ONLY: no arm builder emits
+# them, but the 20260828 joint arm and the 20260805 cat ladder do, and
+# `ckptgrid2_results_pipeline` cell-labels every reference row it loads.
 BASES: MappingProxyType[str, BaseDescriptor] = MappingProxyType(
     {
         d.label: d
         for d in (
             BaseDescriptor("original", "i1234", "s0", 1, False),
             BaseDescriptor("data-seed1", "i1234", "d1", 1, False),
+            BaseDescriptor("data-seed2", "i1234", "d2", 1, False),
+            BaseDescriptor("data-seed3", "i1234", "d3", 1, False),
+            BaseDescriptor("seed1", "i_seed1", "s_seed1", 1, False),
             BaseDescriptor("seed2", "i_seed2", "s_seed2", 1, False),
+            BaseDescriptor("seed3", "i_seed3", "s_seed3", 1, False),
             BaseDescriptor("weight-seed1", "i_ws1", "s0", 2, True),
             BaseDescriptor("weight-seed2", "i_ws2", "s0", 2, True),
             BaseDescriptor("weight-seed3", "i_ws3", "s0", 2, True),

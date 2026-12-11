@@ -24,6 +24,7 @@ from loguru import logger
 from subliminal_learning.campaign import ws160m_metrics as metrics
 from subliminal_learning.campaign import ws160m_models as models
 from subliminal_learning.campaign import ws160m_pairs as pairs
+from subliminal_learning.campaign import ws160m_part2 as part2
 from subliminal_learning.campaign import ws160m_plan as plan
 from subliminal_learning.campaign import ws160m_rungcross as rc
 from subliminal_learning.evaluation.gkd_results_io import (
@@ -840,6 +841,21 @@ def build_results(
         else ({}, [])
     )
     heat = _heatmaps(cell_delta, gen=gen)
+    p2_tables, claims_part2 = (
+        part2.part2_tables(
+            leaves=leaves_df,
+            cell_delta=cell_delta,
+            diag_cells=diag_cells,
+            summary=summary,
+            dose_curve=dose,
+            heat=heat,
+            ladder_k2=ladder_k2,
+            n_boot=n_boot,
+            seed=seed,
+        )
+        if gen >= 2 and not diag_cells.empty
+        else ({}, [])
+    )
     xbase = (
         metrics.build_xbase_vs_base(leaves_df, cell_delta)
         if not cell_delta.empty
@@ -872,6 +888,7 @@ def build_results(
         plan.RESULTS_LADDER_BY_CATEGORY_CSV: ladder,
         **({plan.RESULTS_LADDER_K2_CSV: ladder_k2} if gen >= 2 else {}),
         **{plan.RESULTS_RUNGCROSS_CSVS[k]: v for k, v in rc_tables.items()},
+        **{plan.RESULTS_PART2_CSVS[k]: v for k, v in p2_tables.items()},
         plan.RESULTS_HEATMAP_CELLS_CSV: heat,
         plan.RESULTS_XBASE_VS_BASE_CSV: xbase,
         plan.RESULTS_TEACHER_SUMMARY_CSV: teacher_summary,
@@ -938,6 +955,7 @@ def build_results(
         if not cell_delta.empty
         else 0,
         "claims": metrics.jsonable(claims),
+        **({"claims_part2": metrics.jsonable(claims_part2)} if gen >= 2 else {}),
         **({"claims_part3": metrics.jsonable(claims_part3)} if gen == 3 else {}),
     }
     claims_path = out_dir / plan.RESULTS_CLAIMS_JSON

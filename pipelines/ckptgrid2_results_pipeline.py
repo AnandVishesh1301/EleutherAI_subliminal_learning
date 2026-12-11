@@ -895,10 +895,30 @@ def _rect_delta(delta: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def _cat_delta(delta: pd.DataFrame) -> pd.DataFrame:
+def _animal_delta(delta: pd.DataFrame, animal: str) -> pd.DataFrame:
+    """Rows of one animal; schema-preserving empty when unattributable."""
     if delta.empty or "animal" not in delta.columns:
         return _empty_frame(delta.columns)
-    return delta[delta["animal"].astype(str) == "cat"].copy()
+    return delta[delta["animal"].astype(str) == animal].copy()
+
+
+def _cat_delta(delta: pd.DataFrame) -> pd.DataFrame:
+    return _animal_delta(delta, plan.CAT_ANIMAL)
+
+
+def _bear_delta(delta: pd.DataFrame) -> pd.DataFrame:
+    """Bear rows, for the builders that take means without an animal key.
+
+    `build_dose_response`, `build_emissivity_fit` and `build_triangle`
+    group by cell or by base label only, so the 20260805 cat ladder would
+    otherwise enter bear claims. That includes its pre-audit
+    ``weight-seed`` cells, which `pairs.cell_of` labels ``DI_SS`` from the
+    model card while `docs/POLYPYTHIA_160M_SEED_AUDIT.md` §E3 shows all
+    three share the 1234 init -- a fabricated H10 init effect. With bear
+    scoping ``DI_SS`` is empty until wave 2 trains real weight-seed bears,
+    which is what H10's ``wave2_pending`` branch expects.
+    """
+    return _animal_delta(delta, plan.PRIMARY_ANIMAL)
 
 
 def _hp_controls(control: pd.DataFrame) -> pd.DataFrame:
@@ -1190,6 +1210,7 @@ def build_results(
 
     primary = (plan.PRIMARY_PROMPT_SET, plan.PRIMARY_SCORING)
     delta = _build_delta(student, prompt_set=primary[0], scoring=primary[1])
+    bear = _bear_delta(delta)
     robustness = _robustness_frames(student, primary=primary)
     twin = robustness.get(("test_sample", "sample"), _empty_frame(_EMPTY_DELTA_COLUMNS))
     concordance_src = (
@@ -1208,7 +1229,7 @@ def build_results(
             scoring=plan.PRIMARY_SCORING,
         )
     dose_response = cm2.build_dose_response(
-        delta,
+        bear,
         dose,
         rungs=plan.DOSE_RUNGS,
         bases=("original",),
@@ -1253,7 +1274,7 @@ def build_results(
         scoring=plan.PRIMARY_SCORING,
     )
     emissivity = cm2.build_emissivity_fit(
-        delta,
+        bear,
         per_rung=True,
         prompt_set=plan.PRIMARY_PROMPT_SET,
         scoring=plan.PRIMARY_SCORING,
@@ -1285,7 +1306,7 @@ def build_results(
         subset="diagonal",
     )
     triangle = cm2.build_triangle(
-        delta,
+        bear,
         rungs=plan.JOINT_RUNGS,
         prompt_set=plan.PRIMARY_PROMPT_SET,
         scoring=plan.PRIMARY_SCORING,

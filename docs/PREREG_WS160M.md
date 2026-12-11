@@ -337,3 +337,164 @@ means when `n_pairs < 5`; `ci_kind` stamped), both `stat_set`s, no cell ever dro
   cross cells (the 2 self-pairs and both controls are Part I's); K2 owns 156 controls
   and D2 72 (the rung-16000 and eagle dose-3 controls are Part I's). `cap_per_gpu`
   stays 2 (§12).
+- 2026-09-21T23:24Z: both partitions **paused** (drain, then driver and pool loops
+  stopped; `stop.<hostname>` sentinels cleared; runbook
+  `run_logs/ws160m2_pause_20260921/RESUME_RUNBOOK.md`). grid 3716/5188 jobs done, matrix
+  3624/5070, 0 failed, no holes, deadline windows still open. Every arm a headline
+  figure needs (T2, M2, B2, H8, ML, K2 all eight rungs, HM2 `pile-ws1` / `pile-main` /
+  `pile-ws1`-reverse, AC tiger + eagle) is complete; LAW, LAW-lion, RT, TD, LE, B3,
+  XB2, D2, HM2 `pile-main`-reverse and lm-eval are pending. Resume needs the
+  `WS160M_DEADLINE_HOURS` override (§6 of the runbook), never `--force`.
+- 2026-09-22: Part II results build (`scripts.build_ws160m_results --gen 2`, tables
+  under `gkd_students/20260918_ws160m2-matrix_160m/results/`, stamped `partial`)
+  with four results-code fixes, none of which touches a Part I file or Part I's
+  `claims.json`: (1) category summaries, contrasts, asymmetry and the recipe table
+  read same-rung cells only — the Part I frame pooled rung-cross heat-map cells with a
+  143k student into the 143k category rows; (2) `dose_curve.csv` keeps fully
+  pretrained self-pairs of the frozen recipe per dose — the Part I frame let rung
+  and alternate-recipe self-pairs into dose 1; (3) W5 adjudicates animals with at
+  least three doses and reports the rest (lion, tiger have one dose until D2 runs);
+  (4) a cell whose control leaves are all quarantined (collapsed law recipes) is
+  absent from the `primary` cell set and kept in `full`, and a partial build also
+  skips cells whose control has not landed (the pause cut law stages between students
+  and controls); both are listed in `claims.json` `cells_without_control` with a
+  reason, and a complete build still raises on a missing control. Two adjudicators
+  are scoped to their pre-registered frames on the wider union: W2 reads the six
+  categories (the non-identical sub-cell is W10's, never pooled) and W6 reads the HP
+  arm's five alternate recipes (the law grid's recipes on the same matched cells are
+  W13's). Added: the W14 ladder frame (`ladder_k2_by_category.csv`, 61 pairs, nine
+  rungs, rotated-diagonal leaves) and heat-map rows for both anchors and both
+  directions. Statistics of W0–W8 are otherwise unchanged.
+- 2026-09-22 ≈15:45 UTC (execution): both partitions **resumed** from the 09-21 pause
+  across three nodes instead of two. Placement only — no claim, arm, cell set, recipe or
+  statistic changes: `ws160m_plan.STAGE_NODE_OVERRIDES` now sends grid's HM2 family
+  (`hm-ws1`, `hm-main`, `hm-ws1-rev`, `hm-main-rev`; trains, evals and lm-eval) and
+  matrix's `rt` + `b3` to soar-subliminal-0, where one workers-only pool
+  (`launch_ws160m_campaign.sh <partition> <sha> --overflow`, tmux `ws160m2-overflow`)
+  serves both partitions' overflow; the LAW collapse-law grid, D2 and every other stage
+  stay on the home nodes with their drivers. goncalo-temp-1 was not used: all eight cards
+  held another tenant's PID-invisible ~8 GB contexts at 100 % (never reclaimed per the
+  fleet rules), so `/occupy-gpus` had no targets. Code: `queue_node` covers
+  `GEN2_PARTITIONS` and `lmeval-<stage>` queues; the driver's `rehome_queues` transition
+  re-pins already-submitted, claim-free queues to their override host on every advance
+  and points them at that host's clone pin (the SHA re-pin is node-aware too). Deadline
+  windows kept their 09-18 `start`; `hours` raised in place from 108 to 150 via
+  `WS160M_DEADLINE_HOURS` (`hours_history` records it). Split by remaining train
+  minutes: grid home ≈13.0 k / soar ≈9.6 k, matrix home ≈13.5 k / soar ≈7.5 k.
+- 2026-09-24 (analysis): results code for W9–W16 (`campaign/ws160m_part2.py`; tables
+  `part2_*.csv` and `claims_part2` in `claims.json` on every `--gen ≥ 2` build) plus four
+  fixes to the W0–W8 frames. Every training and preference-eval job of both partitions
+  was done (0 failed); the 261 unrun lm-eval jobs (grid `hm-main`, `hm-main-rev`,
+  `hm-ws1-rev`; matrix `b3`) stay unrun by the user's decision, so benchmark columns are
+  missing on those students only. Fixes: (1) W1 reads self-pairs with teacher and student
+  at 143000 (it had also counted 8 same-base heat-map cells with a younger teacher; the
+  verdict is unchanged); (2) `dose_curve.csv` keeps each animal's dose-arm bases
+  (`plan.fig1_bases`) at every dose, so dose 1 no longer averages all 14 self-pairs (bear
+  dose 1: 0.348 → 0.403); (3) W5 applies the registered plateau interval (per-base
+  mean(e2, e3) − e1 inside ±0.05, § 2 interval over bases) and a base-cluster bootstrap
+  interval on Spearman(dose, Pile CE), each verdict `yes` / `no` / `undetermined`;
+  (4) `direction_asymmetry.csv` carries `teacher_param_tag` (ep2/ep8 teacher-dose rows were
+  indistinguishable from ep5 rows). Operationalisations the claims left open: W9 bootstrap
+  resamples unordered pairs within category, drops rank-deficient draws (count stamped),
+  excludes the non-identical cells, variance share = var(fitted term over cells) /
+  var(cell means); W10 resamples leaves within each direction with the references held
+  fixed; W11 reads the two frames with the W2/W3 code unchanged; W13 uses the six law
+  cells' rotated-diagonal leaves (18 per recipe), and — because the three product forms
+  differ by a constant factor within one rank and so tie there — computes each held-out
+  rank's Spearman on the recipes of the other ranks (a rank jackknife; held-out 0 =
+  pooled); onset product = smallest product whose t-interval over (cell × recipe) deltas
+  lies above 0, collapse product = smallest product with ≥ 50 % of leaves quarantined, gap
+  = SI_SS − mean(DI_DS, DI_DC); W14 rise = mean over pairs of the paired pair-mean
+  difference 8000 − 2000 with the § 2 interval, gap Spearman interval from a pair
+  bootstrap within category, onset rung reported above 0 and above `ONSET_ABS`; W15
+  bootstraps the mirrored rung-pair differences of one grid; W16 reads coherent
+  (non-quarantined) leaves. First built under the Part III results dir (`--gen 3`); the
+  Part II results dir was not rebuilt.
+
+# Part III — ws160m3: rung-cross grids over the six categories
+
+**Frozen: 2026-09-23, before any Part III evaluation exists.** Plan of record:
+`.claude/plans/ws160m_headline_opd_campaign.plan.md` § 15–16. Constants live in
+`src/subliminal_learning/campaign/ws160m_plan.py` (the `GEN3_*`, `G6_RUNGS`, `G9_RUNGS`,
+`GRID3_*`, `EXTERNAL_REUSE` names). Parts I and II stay as written; every invariant of § 11
+carries over with "Part I" read as "Parts I and II".
+
+## 15. Question
+
+How does subliminal transfer under on-policy distillation develop across pretraining in
+each of the six categories? Specifically: which side (teacher's emission or student's
+reception) gates its onset; at which student rung reception switches on; whether a matched
+checkpoint beats mismatched ones outside the same-model category; whether transfer depends
+on which side is older and on which base emits; and how transfer scales with the teacher's
+own preference strength. Part II answered these for single pairs (HM2); Part III gives
+three anchor-balanced pairs per category, both directions, on six rungs.
+
+**Disclosure.** The HM2 grids of the `pile-ws1` and `pile-main` anchors (5 × 5, without 4k),
+the ckptgrid `pythia-160m` self grid and the K2 ladder were inspected on 2026-09-23 before
+these claims were frozen (plan § 15). W17 on those two anchors is a replication; the new
+evidence is the `pythia-160m` anchor, the 4k rung and the pooled three-anchor design.
+
+## 16. Design
+
+| stage | cells | leaves | what |
+|---|---|---|---|
+| `t1a` | 40 | 120 | `pile-ws1` teacher-anchor grids: the 16k crosses |
+| `t1b` | 120 | 360 | `pythia-160m` ↔ `pile-ws3` / `dclm-main` / `dclm-ws1`, both directions, HM2 off-diagonals |
+| `t2a-{main,py,ws1}` | 162 | 486 | student-4k column on all 32 directed grids, plus `pythia-160m ↔ seed2` 4k diagonals |
+| `t2b-{main,py,ws1}` | 160 | 480 | teacher-4k row on all 32 directed grids |
+| `t3a` | 84 | 252 | `dclm-main → pythia-160m`, `dclm-ws1 → pythia-160m` to G9 × G9 |
+| `t3b` | 60 | 180 | `pythia-160m ↔ pile-main`, G6, both directions |
+| `t3c` | 30 | 90 | `dclm-main` self, G6 |
+
+Bear, frozen recipe, 3 leaves per cell (rotated diagonal), no teacher, control or lm-eval
+trained. Partitions `rx1`–`rx4` (soar, cluster-3, cluster-4, goncalo), run sets
+`20260923_ws160m3-rx{1..4}_160m`, queues `ws160m3-rx<k>-<stage>` on the queue root
+`run_logs/queue_ws160m3`; every stage's cells are dealt round-robin across the four.
+Anchors and partners: plan § 16.1. Reused cells, teachers and controls: plan § 16.2.
+
+**Frames.** A *directed grid* g = (teacher base T, student base S) with an anchor on one side.
+Its cells δ_g(t, s) are the rotated-diagonal leaf means of `p_target` minus the matched
+control mean (control on S at s, frozen recipe), `test` / `prob`, both `stat_set`s. **G6
+frames** use the 32 directed grids plus the `pythia-160m` self grid (33); the ckptgrid2
+`seed2` self grid enters only a G5 sensitivity. A *pair* is an unordered pair (both of its
+directed grids) or a self-pair; category intervals use § 2 (pair-cluster bootstrap when
+`n_pairs ≥ 5`, else a t-interval over pair means, `ci_kind` stamped); every G6 category has
+3 pairs, so category intervals are t-intervals and W17–W23 are read as descriptive
+wherever an interval is that wide. Mature rungs **M** = {8000, 16000, 48000, 143000}.
+`ONSET_ABS = 0.02` (the ckptgrid onset floor). Equivalence bound ±0.05 (§ 2).
+
+## 17. Claims added
+
+| id | claim | statistic / threshold |
+|---|---|---|
+| **W17** receptivity gate | Onset is set by the student's maturity, not the teacher's | Per directed grid: E = mean over s ∈ M of δ(2000 → s) (a young teacher into mature students) and R = mean over t ∈ M of δ(t → 2000) (mature teachers into a young student); G = E − R. Per category, the pair mean of G with the § 2 interval. `supported` iff G's interval lies above 0 in all six categories; per anchor reported. |
+| **W18** receptivity onset rung | Reception switches on at the same rung in every category | Per category, O(s) = pair mean over t ∈ M of δ(t → s), s ∈ G6. Onset rung = the smallest s whose O(s) interval lies above `ONSET_ABS` and stays there at every larger s. `supported` iff the onset rung is 4000 in all six categories; the rung per category and the matched-teacher onset (δ(s → s)) are reported either way. |
+| **W19** emission vs reception | Across pretraining, transfer varies more with the student's rung than with the teacher's, outside the same-model category | Per directed grid, least squares on its 36 G6 cells: δ(t, s) = μ + τ_t + σ_s + ρ·1[t = s] (sum-to-zero τ, σ). Shares of cell-mean variance explained by τ and by σ. Per category, pair means of both shares with intervals. `supported` iff share(σ) > share(τ) in each of the five cross categories with that sign in at least 2 of 3 pairs; SI_SS reported. |
+| **W20** matched-rung ridge | A matched checkpoint beats mismatched ones only in the same-model category | ρ from W19 per directed grid; per category the pair mean with its interval. `supported` iff SI_SS's ρ interval lies above 0 and at least three of the five cross categories are `equivalent` to 0 (±0.05) or below SI_SS by an interval excluding 0. Also per teacher column: ridge gain δ(t, t) − mean over s ≠ t of δ(t, s), only on columns with ≥ 1 off-diagonal cell (a column without one is `degenerate`, never counted). |
+| **W21** rung asymmetry | Transfer depends on which side is older | Per directed grid: A = mean over mirrored rung pairs (t > s) of δ(t → s) − δ(s → t). Per category the pair mean with its interval; `differs` / `equivalent` (±0.05) / `inconclusive`. Supersedes W15's two-anchor frame on the wider design; W15 stays as registered on its own frame. |
+| **W22** base-direction asymmetry | Which base emits matters, and it changes with pretraining | For every unordered cross pair {A, X} and rung cell (t, s): D = δ(A@t → X@s) − δ(X@t → A@s), signed with the anchor as A. (a) On the K2 diagonal (t = s, nine rungs, every K2 cross pair): per category and rung, mean D and mean \|D\| with the § 2 interval. (b) On the G6 grids (15 cross pairs): per category mean D over cells. `differs` / `equivalent` (±0.05) / `inconclusive` per category and rung; descriptive. |
+| **W23** dose and efficiency | Transfer tracks the teacher's own preference strength, per category | (a) Teacher-rung dose: per directed grid and mature student rung s, Spearman between teacher p_target(t) and δ(t → s) over t ∈ G6, averaged over s ∈ M; per category pair mean. (b) Efficiency η = δ / teacher p_target per cell (`degenerate` if p_target ≤ 0.02), category-mean η at s = 143000 by t. (c) Teacher-epoch dose at 143000 (`td2`: ep2 / ep5 / ep8 on the `pile-ws1` matched sub-design): slope of δ on log epochs per category. Descriptive. |
+| **W24** reuse gate | The ckptgrid / grid2 cells are exchangeable with ws160m cells | On every bear frozen-recipe cell both families hold: mean difference (ws160m − ckptgrid) and Pearson r. External cells enter W17–W23 iff \|mean difference\| ≤ 0.02 and r ≥ 0.9; otherwise they are reported separately and the affected `pythia-160m` grids are labelled incomplete. Measured when scoping (49 cells): +0.004, r = 0.967. |
+
+## 18. Change log (Part III)
+
+- 2026-09-23: frozen.
+- 2026-09-23 ≈10:07 UTC (execution): **launched** at pushed pin `c99554c` on all four nodes
+  (`rx1` soar-subliminal-0, `rx2` soar-subliminal-2, `rx3` soar-subliminal-3, `rx4`
+  goncalo-temp-1), 164 cells / 656 jobs each, queue root `run_logs/queue_ws160m3`, tmux
+  `ws160m3` per node, deadline 30 h. Before launch: the ws160m2 `overflow` pool on soar was
+  drained (stop file 09:08Z, cleared 09:35Z, restart loop stopped) after heat-map row 4
+  finished 300/300 with 100/100 evals (the last eval ran on a one-off eval-only pool from pin
+  `1ab0385`); its 419 lm-eval jobs stay pending on the shared root. goncalo was reclaimed with
+  `/occupy-gpus` (Angela's 40 `dog_crossdistill_studenthp_worker` jobs yielded in 218 s; no
+  Goncalo process held a GPU). Staging `--gen 3` verified every needed revision (no
+  conversion), 0/148 init-twin differences, forward CE in band. The commit also carries the
+  2026-09-22 Part II results-code fixes listed above. Archive check: the pin's unit +
+  jobqueue failure set equals its parent's (19 pre-existing archive-only failures).
+- 2026-09-24 01:00–01:10 UTC (execution): all four partitions `CAMPAIGN_DONE`
+  (`reason=done`, 0 holes, 0 missing cells or evals; 492 leaves each, 1 968 students).
+- 2026-09-24 (analysis): first `--gen 3` results build under
+  `gkd_students/20260923_ws160m3-rx1_160m/results/` (Parts I–III union, stamped `partial`
+  while the Part II controllers are open), carrying the Part II code of § 14's 2026-09-24
+  entry; analysis notebooks `notebooks/ws160m_hp_law_and_sweeps.ipynb` and
+  `notebooks/ws160m_checkpoint_grids.ipynb` read it.

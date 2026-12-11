@@ -155,6 +155,27 @@ EAS_LEAF_COLUMNS: tuple[str, ...] = (
     "v_norm_mean",
     "run_dir",
 )
+EAS_LAYER_COLUMNS: tuple[str, ...] = (
+    "animal",
+    "student",
+    "teacher",
+    "kind",
+    "rung",
+    "k",
+    "ghost",
+    "source",
+    "ftseed",
+    "gseed",
+    "context",
+    "slot",
+    "n_slots",
+    "cos_bear",
+    "cos_cat",
+    "delta_eas",
+    "v_norm",
+    "random_floor",
+    "run_dir",
+)
 EAS_CELL_COLUMNS: tuple[str, ...] = (
     "teacher",
     "student",

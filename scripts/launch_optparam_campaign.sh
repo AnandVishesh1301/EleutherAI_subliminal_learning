@@ -24,8 +24,9 @@
 #     default:  uv run python -m scripts.calibrate_gkd_throughput --gpu 2
 #     An existing gpu_policy.$HOST.json is never overwritten (it is hot-reloaded on every
 #     acquire, so hand-edits must survive a re-launch). Delete it to regenerate.
-#   - Disk: the Phase-2 submit needs ~380 GB free on /mnt/ssd-2 (one full-FT 160M leaf is
-#     ~620 MB vs ~5 MB for a LoRA adapter). See docs/COLD_ARCHIVE_SSD1.md.
+#   - Disk: the Phase-2 submit needs ~380 GB free on the hot root (SSD-3; see
+#     docs/SSD3_HOT_MIRROR.md). One full-FT 160M leaf is
+#     ~620 MB vs ~5 MB for a LoRA adapter). See docs/COLD_ARCHIVE_SSD1.md for cold.
 #
 # Usage: bash scripts/launch_optparam_campaign.sh
 set -euo pipefail

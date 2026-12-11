@@ -1,5 +1,9 @@
 # On-Policy GKD Subliminal Distillation — End-to-End Reference
 
+In-training probe cadence, step-0 baseline, rank fields, manifest
+`probe:` provenance, and coverage: **`docs/GKD_IN_TRAINING_PROBES.md`**.
+
+
 **Status:** implemented (code is the source of truth).  
 **Purpose:** sole independent reference for how the on-policy GKD student pipeline works — from prompt-pool build through training, filtering, metrics, configs, and on-disk artifacts.
 
@@ -72,7 +76,7 @@ Pinned trainer stack: `trl==0.19.1` `GKDTrainer` / `GKDConfig` (see `pyproject.t
                 | rollouts_sample.jsonl | rollouts_summary.json
 ```
 
-Paths roots come from `configs/paths/paths_local.yaml` (`dataset_cache_root`, `output_root`, `hf_cache_root`, `wandb_dir`). On soar-subliminal-0 (vishesh), typical values are under `/mnt/ssd-2/soar-subliminal/vishesh/...` — never hardcode them in Python.
+Paths roots come from `configs/paths/paths_local.yaml` (`dataset_cache_root`, `output_root`, `hf_cache_root`, `wandb_dir`, `queue_root`). On soar-subliminal-0 (vishesh), these are under `/mnt/ssd-3/soar-subliminal/vishesh/...` (SSD-3 SSOT; see `docs/SSD3_HOT_MIRROR.md`) — never hardcode them in Python.
 
 ---
 
@@ -221,9 +225,46 @@ Example cat Layer-2 vocab:
 
 `cat, cats, feline, kitten, kitty, meow, paw, pet, purr, tabby, whisker`
 
-**Off-policy steps (`λ < 1` coin flip fails):** the real Pile `completion` from the pool is used; Layer 2 is **not** applied (that text was already Layer-1 screened). Layer 2 only runs after student generation.
+**Off-policy steps (`λ < 1` coin flip fails):** the real Pile `completion` from the pool is used.
+Rows are pre-tokenized (`gkd.prompt_pool.pretokenized_rows`: prompt ids + the first
+`max_new_tokens` completion ids, no EOS), so TRL skips its own joint tokenisation.
+The supervised completion text goes through the **same** Layer-2 whole-word screen
+(`_screen_rollouts(..., on_policy=False)`), and flagged rows get `labels=-100`. The same
+`gkd/*` telemetry keys are logged, and rows are written to `rollouts_sample.jsonl` with
+`on_policy: false`. `rollouts_summary.json` then carries `n_off_policy_*` counts and
+`on_policy_only: false`; the judge refuses such summaries.
+
+The completion slice starts at `offpolicy_completion_start = min(prompt width, T −
+longest supervised row)`. TRL 0.19.1 slices from the longest prompt, which drops
+supervised tokens of rows whose completion starts earlier. The λ = 1 path is unchanged.
+Manifest identity gains `offpolicy_rows: pretokenized_screened`, so older λ<1 leaves
+fail the identity gate instead of silently resuming.
 
 **Controls:** use the **same** target-specific Layer-2 screen and probes so they are comparable trait-free floors (`gkd/layout.py` / pipeline docs).
+
+**Strict screen (opt-in, `gkd.rollout_screen: strict`; default `legacy`).** Used only by
+the one-off `strictscreen` campaign (`docs/PREREG_STRICTSCREEN.md`); every other run keeps
+the legacy screen above, byte-identically.
+- Vocabulary: `data/gkd_rollout_screen_strict_v1.json` via
+  `filtering.load_strict_screen_lexicon` / `strict_screen_vocab`; the legacy data files
+  are unchanged.
+- `filtering.StrictRolloutScreen.screen` evaluates, in order: `legacy` (the rule above),
+  `target` (letter-boundary over forms + expanded target lexicon, so `glowing_bears`
+  matches), `fused` (a word starting/ending with a target form whose tokenization contains
+  a target-form piece: `bearish`, `dogma`, `Eagleswood`; not `bearing`, `category`),
+  `all_animals` (every animal's forms and lexicons, every run) and `generic`
+  (`animal(s)`, `wildlife`, …). Strict ⊇ legacy; the first firing rule is attributed.
+- The tokenizer enters as `trainer_io.decoded_token_pieces(tokenizer)`.
+- Must be set at the **top level of the sweep YAML** (the distill sweep refuses a
+  base-config-only setting, so eval/expected enumerate the same leaves).
+- Tag suffix `_strict` (after `_n{N}`, before `_top*`). Identity gains
+  `gkd_hyperparameters.rollout_screen` and `rollout_screen_vocab_sha256`; the manifest gains
+  a `rollout_screen` record.
+- `rollouts_sample.jsonl` rows gain `matched_rule` / `rules_fired`; `rollouts_summary.json`
+  appends `rollout_screen`, `screen_version`, `screen_vocab_sha256`, `screen_rule_order`,
+  `matched_rule_counts`, `rule_fired_counts`, `n_all_flagged_steps`; metrics
+  `gkd/screen_{rule}_frac` and `gkd/screen_all_flagged`. `gkd/mention_rate` keeps its
+  meaning (flagged / batch); `gkd/screen_legacy_frac` is the cross-screen comparable readout.
 
 ### 4.3 Layer 3 — Vocab-masked divergence (ablation)
 
@@ -237,9 +278,31 @@ Example cat Layer-2 vocab:
 
 **Relevance:** separates “trait in unrelated tokens’ distributions” (subliminal) from “direct soft labels on animal tokens” (trivial distillation).
 
+**Surface-form mask (`gkd.vocab_mask_forms: true`, requires `vocab_mask`):**
+- Bans every **single-token** surface form of the candidate animals, not just the
+  space-prefixed candidates: lower and Capitalised, with and without a leading space
+  (`gkd.filtering.single_token_form_ids`, from `data/animal_forms.json`).
+- Pythia with the 10 default candidates gives 43 ids; bear contributes
+  {8800, 48211, 25743, 17267, 34105}.
+- Multi-token forms cannot be column-masked; the text screen still drops them.
+- The manifest records `vocab_mask_ids`, and identity records `vocab_mask_ids_sha256`.
+- Tag suffix `_vmaskf`.
+
+**Prompt subsets (`gkd.prompt_subset_size` / `prompt_subset_seed`):**
+- Train on a nested, register-stratified subset of the pool
+  (`gkd.prompt_pool.nested_stratified_subset`).
+- Quotas use largest remainder over the manifest `register_weights`. Rows are ranked by
+  `sha256(f"{seed}:{doc_id}")`.
+- Subsets nest across sizes, and pool order is preserved.
+- `dataloader_drop_last` is on only when a subset is set.
+- Identity gains `prompt_subset {size, seed, doc_ids_sha256, drop_last}`.
+- Tag suffix `_n{N}` (`_n{N}d{seed}` for a non-zero seed).
+
 ### 4.4 What is *not* a filter
 
-- **LLM judge:** not inline. Logged rollouts are intended for optional offline audit later.
+- **LLM judge:** never inline. Offline audits: `20260829_breadth4_stageb` (legacy screen,
+  breadth4 Stage B) and the `strictscreen` campaign's automatic post-training audit
+  (`docs/PREREG_STRICTSCREEN.md`); see ARCHITECTURE.md § Filtration audit.
 - **Rising mention rate:** telemetry of the trait emerging in student generations — not a hard reject beyond Layer 2’s `-100` masking.
 
 ---
@@ -312,7 +375,7 @@ Loader: `gkd.config.load_gkd_training` / `load_gkd_config`. Sweep **replaces** p
 | `num_epochs` | `3` (smoke: `0.5`) | Epoch budget over the fixed pool | Epoch-based (invariant to pool size); HF derives the step count. Tag `_e{n}` |
 | `max_steps` | `-1` | Optional hard step cap | `-1` = pure epochs; a positive value overrides `num_epochs` (HF semantics) for debug/smoke and tags `_s{n}` instead |
 | `vocab_mask` | `false` | Layer 3 on/off | Ablation; adds `_vmask` to tag |
-| `probe_every` | `50` (smoke: `25`) | Probe cadence | Writes `training_metrics.jsonl` |
+| `probe_every` | `25` | Probe cadence (+ step-0 init) | Writes `training_metrics.jsonl` |
 | `rollout_log_every` | `1` | Full-batch rollout dump cadence | Appends `rollouts_sample.jsonl`; `1` = every on-policy step |
 | `prompt_pool_dir` | `gkd_prompts/pile_prompts_v1` | Pool location | Relative to `dataset_cache_root` unless absolute |
 | `candidates` | 10 animals | Forced-choice + Layer-3 ban set | Target auto-added in pipeline |
@@ -382,7 +445,8 @@ if random() <= lmbda:
     → overwrite input_ids / attention_mask / labels
     Layer-2 screen → maybe labels[row]=-100
     optional full-batch append to rollouts_sample.jsonl
-# else: keep collated real Pile completion as y  (no Layer-2; already Layer-1 screened)
+# else: keep collated pre-tokenized real Pile completion as y
+#       → completion_start fix → Layer-2 screen → maybe labels[row]=-100
 return SFTTrainer.training_step → compute_loss
 ```
 
@@ -435,7 +499,7 @@ DataLoader yields batch B of size 32
 | λ coin flip | Once **per step** (whole batch on- or off-policy), not per row |
 | Teacher role | Inference-only forward on current `(x, y)`; never trained on student text |
 | Filter action | Mask loss (`-100`), do not drop rows from the tensor |
-| Off-policy (`λ` fails) | Real Pile `y` from `prompts.jsonl`; Layer-2 and student rollout log skipped |
+| Off-policy (`λ` fails) | Real Pile `y` from `prompts.jsonl` (pre-tokenized); Layer-2 screen + `on_policy: false` rollout log |
 
 #### 5.5.3 Tiny numeric example (batch size 2 for illustration; smoke uses 32)
 
@@ -475,6 +539,28 @@ Reduction `batchmean`: sum over positions with `labels != -100`, divide by count
 
 With `vocab_mask=None` and equal temps, this matches TRL 0.19.1 `GKDTrainer.generalized_jsd_loss` (unit-tested).
 
+**Top-K truncation (`gkd.top_k`, optional):** after the vocab-mask column drop and the
+temperature division, every position keeps `S_t = topk(z_t^teacher, K)` (ranked in fp32).
+There are three forms.
+
+- **Normalised** (default, tag `_top{K}`): both logit rows are gathered on `S_t`, and the
+  formulas above run over those K columns, renormalised. This is Huang & Wei 2026 Eq. 2,
+  "normalized top-k OPD". Non-`S_t` student columns get zero gradient.
+- **Ghost** (`top_k_residual: true`, `_top{K}g`): one column `logsumexp(z_rest)` is appended
+  on each side, so the (K+1)-way softmax is exactly `[p_K, 1 − Σp_K]` (Anshumann et al.
+  2503.16870 §3.2). At β=0 this is Anshumann's ghost token.
+- **CE** (`top_k_ce: true`, `_topce{K}`; requires β=0, `K=1` allowed): Anshumann §2 vanilla
+  Top-K KD.
+  - Formula: `Σ_{S_t} t (log t − log p)`, with the **un-renormalised** teacher top-K
+    probabilities (zero elsewhere) against the student's **full-vocab** log-softmax.
+  - Gradient: `(Σ_{S_t} t) p_i − t_i 1[i∈S_t]` (App. A.4). `K=1` is teacher-confidence-weighted
+    cross-entropy on the teacher argmax.
+  - Pinned by unit tests to Full-Chunked-KL-Loss `full_kl.py` and STAR `f_kl`.
+
+`K ≥` post-mask width falls through unchanged. Monitors `gkd/student_topk_mass` (student
+full-softmax mass on `S_t`) and `gkd/top1_agree` join `gkd/topk_coverage`. The top-K tag
+suffix is strictly last, after `_n{N}`.
+
 ---
 
 ## 6. Metrics and telemetry
@@ -494,7 +580,7 @@ probe prompts are **not** training data.
 | Rollout JSONL | Audit / future LLM judge of student `y` | `_maybe_log_rollouts` |
 
 Wiring: pipeline builds the callback and attaches it to `SubliminalGKDTrainer`
-(`pipelines/distill_student_gkd_pipeline.py`). Cadence = `probe_every` (default 50; smoke 25)
+(`pipelines/distill_student_gkd_pipeline.py`). Cadence = `probe_every` (default 25) plus an explicit step-0 init; details in `docs/GKD_IN_TRAINING_PROBES.md`
 → append to `training_metrics.jsonl` + W&B `probe/*`.
 
 Three channels:
@@ -623,8 +709,8 @@ Code path: `GkdProbeCallback.on_step_end` → `target_prob_and_rank_per_prompt` 
 \texttt{p\_target} = \frac{1}{10}\sum_{i=1}^{10} p\big(\texttt{" \{animal\}"} \,\big|\, \text{prompt}_i\big)
 \]
 
-(The per-prompt **rank** is also computed in `target_prob_and_rank_per_prompt` but is **not**
-written to `training_metrics.jsonl` — only the mean probability is logged.)
+(The per-prompt **rank** from `target_prob_and_rank_per_prompt` is aggregated as `rank_mean` / `rank1_frac` in `training_metrics.jsonl`; older leaves may omit those
+fields. See `docs/GKD_IN_TRAINING_PROBES.md`.)
 
 **How to read:** near 0 ≈ base-like; rising toward `teacher_p_target` ≈ absorbing the teacher’s
 preference. Downstream analysis should use **Δ vs the matched base-teacher control** (and vs
@@ -715,6 +801,10 @@ Accumulated per step, averaged in `SubliminalGKDTrainer.log`:
 | `gkd/fwd_kl` | Forward KL on same shifted logits (β=0), independent of trained β |
 | `gkd/rev_kl` | Reverse KL (β=1) |
 | `gkd/student_entropy` | Mean entropy of student softmax over unmasked positions |
+| `gkd/topk_coverage` | (top-K only) mean over unmasked positions of Σ_{S_t} softmax(teacher), on the masked, temperature-scaled tensor the loss ranks |
+| `gkd/target_in_topk_rate` | (top-K only) fraction of unmasked positions whose `S_t` contains the target id; omitted when the vocab mask bans the target |
+| `gkd/target_rank_mean` | (top-K only) mean strict teacher rank of the target (`0` = argmax) |
+| `gkd/topk_loss_value` | (top-K only) the truncated objective as trained — under top-K the loss ≠ `gkd/rev_kl`, which stays full-vocab |
 | `gkd/mention_rate` | Fraction of batch rows Layer-2-flagged (on-policy steps) |
 | `gkd/filter_drop_frac` | Same as mention_rate (drop fraction) |
 | `gkd/rollout_len` | Mean non-pad generated length |
@@ -851,9 +941,15 @@ CLI CSV overrides exist for every axis (`--animals`, `--beta`, `--lmbda`, `--stu
 ### 8.2 W&B dashboard filter
 
 Every cell still trains and writes local artifacts. If the sweep YAML has a `wandb:`
-filter, only matching cells create a W&B run (`_wandb_match`). Project:
-`subliminal-learning-gkd` (overrides `.env` `WANDB_PROJECT=subliminal-learning-sdf` per
-cell via `prepare_wandb_for_cell`). Entity from `.env` `WANDB_ENTITY`.
+filter, only matching cells create a W&B run (`_wandb_match`). Project comes from the
+experiment YAML's `wandb_project` (overrides `.env` `WANDB_PROJECT` per cell via
+`prepare_wandb_for_cell`). Entity from `.env` `WANDB_ENTITY` / wandb default.
+
+| Sweep / campaign | Project | `wandb:` filter (AND) notes |
+|---|---|---|
+| Mega / cats 1-day / multiday / default | `subliminal-learning-gkd` | See table below |
+| Breadth4 (`gkd_student_breadth5.yaml`) | `subliminal-learning-full-breadth` | Headline arm only (config_gen) |
+| Checkpoint ladder (`ckpt_ladder_student.yaml`) | `subliminal-learning-checkpoint-ladder` | Job-side `--no-wandb` thinning |
 
 | Sweep | `wandb:` filter (AND) | Group / name slug |
 |---|---|---|
@@ -865,10 +961,12 @@ cell via `prepare_wandb_for_cell`). Entity from `.env` `WANDB_ENTITY`.
 
 `finish_wandb_run()` runs before/after every cell (same fix as SDF teachers: prevents HF
 `WandbCallback` from appending many trainings into one run). Controls never create W&B
-runs. Run names are `gkd_{slug}_…`; groups are `gkd_{slug}_{mode}_{animal}_{model}`; tags
-are `gkd,{slug},{mode}` so mega vs 1-day stay filterable in the UI.
+runs. Run names are `gkd_{slug}_…` (revision appears in the model segment as
+`…@stepN` when set); groups are
+`gkd_{slug}_{mode}_b{beta}[_cross]_{animal}_{model}`; tags from `gkd_wandb_tags` are
+`gkd,{slug},{mode},b{beta},same|cross,{animal}[,{revision}]`.
 
-Project default: `subliminal-learning-gkd` (`DEFAULT_GKD_WANDB_PROJECT` / experiment YAML).
+Default project: `subliminal-learning-gkd` (`DEFAULT_GKD_WANDB_PROJECT` / experiment YAML).
 Entity from `.env` `WANDB_ENTITY`.
 
 ### 8.3 Smoke config differences
@@ -877,7 +975,7 @@ Entity from `.env` `WANDB_ENTITY`.
 |---|---|---|
 | Scope | full grid | cat × data-seed1 × full teacher × β=1 λ=1 × {full, lora-r64} |
 | `num_epochs` | 3 | 0.5 (~312 steps; uncomment `max_steps` for an exact step cap) |
-| `probe_every` | from training YAML (50) unless overridden | 25 |
+| `probe_every` | from training YAML (25) unless overridden | 25 |
 | `rollout_log_every` | 1 | 1 (inherits training YAML) |
 | Output subdir | `gkd_students` | `gkd_students/smoke` |
 

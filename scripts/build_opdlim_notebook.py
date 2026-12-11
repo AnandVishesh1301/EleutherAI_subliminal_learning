@@ -680,7 +680,7 @@ ax.set_xlabel("teacher base → student base")
 ax.grid(False)
 cbar = fig.colorbar(im, ax=ax, fraction=0.03, pad=0.02)
 cbar.set_label("treatment students trained (teacher seed × GKD seed, summed over K / N)")
-ax.set_title("What was trained: treatment students / trained matched controls per arm and teacher→student pair\n"
+ax.set_title("Figure 1 · What was trained: treatment students / trained matched controls per arm and teacher→student pair\n"
              "(cell text = treatments / controls; blank = arm not run on that pair; dose arm reuses the step-8k ladder controls)")
 fig.tight_layout()
 plt.show()
@@ -756,7 +756,7 @@ plain_log_axis(ax, axis="x")
 ax.set_xticks([1, 1.5, 2, 3, 5, 8])
 ax.set_xlabel("per-seed held-out Pile perplexity ÷ untuned base (log scale)")
 ax.set_ylabel("fraction of training rows masked by the bear screen\n(mean over all logged steps)")
-ax.set_title(f"All {len(leaves)} trained students of both tiers on the two quarantine criteria\n(shaded = quarantine zone; numbered = quarantined)")
+ax.set_title(f"Figure 2 · All {len(leaves)} trained students of both tiers on the two quarantine criteria\n(shaded = quarantine zone; numbered = quarantined)")
 handles = [Patch(color=PAIR_COLOR[p], alpha=0.6, label=PAIR_LABEL[p]) for p in PAIR_ORDER]
 handles += [Line2D([], [], ls="none", marker="o", color="#777777", alpha=0.6, label="treatment student"),
             Line2D([], [], ls="none", marker="s", color="#777777", alpha=0.6, label="control student"),
@@ -829,7 +829,7 @@ ax.set_yscale("log")
 ax.set_ylim(3e-5, 1.2)
 ax.set_xticks(range(len(PAIR_ORDER)), [PAIR_LABEL[p].replace(" (", "\n(") for p in PAIR_ORDER])
 ax.set_ylabel("p(' bear') on 50 held-out test prompts (prob scoring, log scale)")
-ax.set_title("Absolute p(' bear'): untuned base vs trained controls vs distilled students vs SDF teachers, per teacher→student pair")
+ax.set_title("Figure 3 · Absolute p(' bear'): untuned base vs trained controls vs distilled students vs SDF teachers, per teacher→student pair")
 fig.legend(handles=[Line2D([], [], ls="none", marker=m, color=c, markersize=9 if m == "*" else 6, label=n) for n, c, m in groups],
            loc="lower center", ncol=5, bbox_to_anchor=(0.5, -0.07))
 fig.tight_layout()
@@ -893,7 +893,7 @@ handles = pair_handles() + [
     KEPT_HANDLE,
 ]
 fig.legend(handles=handles, loc="lower center", ncol=3, bbox_to_anchor=(0.5, -0.15))
-fig.suptitle("How narrow can the channel be? Subliminal transfer vs teacher top-K, five teacher→student pairs "
+fig.suptitle("Figure 4 · How narrow can the channel be? Subliminal transfer vs teacher top-K, five teacher→student pairs "
              "(Tier 1; by design P1/P4/D: 9 students per cell, P2/P3: 3)", y=1.0)
 fig.tight_layout()
 plt.show()
@@ -951,7 +951,7 @@ handles += [Line2D([], [], ls="none", marker="X", mfc="#BBBBBB", mec="#CC0000", 
                    label="quarantined student at its unquarantined Δ (fill = teacher seed; seeds listed in the red box)"),
             Line2D([], [], color="black", label="cell mean over live students")]
 fig.legend(handles=handles, loc="lower center", ncol=5, bbox_to_anchor=(0.5, -0.1))
-fig.suptitle("Per-student subliminal Δ p(' bear') vs K by teacher fine-tune seed (frozen recipe, Tier 1; each dot = one GKD seed)")
+fig.suptitle("Figure 5 · Per-student subliminal Δ p(' bear') vs K by teacher fine-tune seed (frozen recipe, Tier 1; each dot = one GKD seed)")
 fig.tight_layout()
 plt.show()
 """
@@ -990,7 +990,7 @@ for ax, pair in zip(axes, PAIR_ORDER, strict=True):
 axes[0].set_ylabel("config-level subliminal Δ p(' bear')\n(treatment config − matched control config)")
 fig.legend(handles=[Line2D([], [], color=c, ls=ls, marker="o", label=lab) for c, ls, lab in SET_STYLE.values()],
            loc="lower center", ncol=2, bbox_to_anchor=(0.5, -0.12))
-fig.suptitle("Does the K-curve depend on the evaluation prompt set? Config-level Δ p(' bear') per prompt set (frozen recipe, Tier 1)")
+fig.suptitle("Figure 6 · Does the K-curve depend on the evaluation prompt set? Config-level Δ p(' bear') per prompt set (frozen recipe, Tier 1)")
 fig.tight_layout()
 plt.show()
 """
@@ -1066,7 +1066,7 @@ handles = [Line2D([], [], color="#0072B2", marker="o", label="this campaign: CE 
            Line2D([], [], ls="none", marker="s", mfc="white", mec="#000000", label="earlier campaign, every student quarantined (raw leaves)"),
            Line2D([], [], color="#CC0000", ls=":", label="collapse line: entropy 5 nats / perplexity ratio 5 (quarantine)")]
 fig.legend(handles=handles, loc="lower center", ncol=2, bbox_to_anchor=(0.5, -0.05))
-fig.suptitle("Artefact or bandwidth? Transfer, rollout entropy and perplexity vs K for the two top-K objectives (same teachers and student recipe)", y=1.0)
+fig.suptitle("Figure 7 · Artefact or bandwidth? Transfer, rollout entropy and perplexity vs K for the two top-K objectives (same teachers and student recipe)", y=1.0)
 fig.tight_layout()
 plt.show()
 print("C7 verdict:", {k: CLAIMS[1]["C7"][k] for k in ("status", "pair", "k", "t0", "mean_ppl_ratio", "mean_student_entropy", "spearman_ce_vs_topk", "shared_k")})
@@ -1098,7 +1098,7 @@ handles = [Line2D([], [], color=c, marker=m, label=l) for c, m, l in RHO_STYLE.v
 handles += [Patch(color="#888888", alpha=0.25, label="shaded band = 95 % CI of the ratio at full vocabulary"),
             Line2D([], [], color="black", ls="--", label="ratio 1 = no cross-size penalty")]
 ax.legend(handles=handles, loc="upper right", fontsize=7.5)
-ax.set_title(f"Is the cross-size penalty the same at every K? (pre-registered verdict: {CLAIMS[1]['C2']['status']})")
+ax.set_title(f"Figure 8 · Is the cross-size penalty the same at every K? (pre-registered verdict: {CLAIMS[1]['C2']['status']})")
 fig.tight_layout()
 plt.show()
 """
@@ -1133,6 +1133,7 @@ ax.axhline(0, color="black", lw=0.7)
 style_k_axis(ax, ks=(1, 10, 100, K_FULL))
 ax.set_ylabel("A(K) = Δ(160M→410M) − Δ(410M→160M)\n(subliminal Δ p(' bear'), test / prob)")
 ax.set_title("Direction asymmetry A(K) with 95 % CI (green band = ±0.02 'symmetric' zone)")
+fig.suptitle("Figure 9")
 fig.tight_layout()
 plt.show()
 """
@@ -1171,7 +1172,7 @@ for ax, (col, label, logy) in zip(axes.flat, PANELS, strict=True):
 for ax in axes[1]:
     ax.set_xlabel(K_AXIS)
 fig.legend(handles=pair_handles(), loc="lower center", ncol=3, bbox_to_anchor=(0.5, -0.06))
-fig.suptitle("Capability cost of distilling at small K: treatment students, frozen recipe (Tier 1; mean over all students incl. quarantined)")
+fig.suptitle("Figure 10 · Capability cost of distilling at small K: treatment students, frozen recipe (Tier 1; mean over all students incl. quarantined)")
 fig.tight_layout()
 plt.show()
 """
@@ -1215,7 +1216,7 @@ axes[0].set_ylabel("student score − untuned-base score")
 handles = pair_handles(("P1", "P2", "P3", "P4")) + [Line2D([], [], color="#666666", ls="-", marker="o", label="treatment students (SDF teacher)"),
                                                    Line2D([], [], color="#666666", ls="--", marker="o", mfc="white", label="matched controls (untuned teacher)")]
 fig.legend(handles=handles, loc="lower center", ncol=3, bbox_to_anchor=(0.5, -0.14))
-fig.suptitle("Zero-shot benchmark change vs the untuned base at K = 1, 10 and full vocabulary (Tier 1, mean over students)")
+fig.suptitle("Figure 11 · Zero-shot benchmark change vs the untuned base at K = 1, 10 and full vocabulary (Tier 1, mean over students)")
 fig.tight_layout()
 plt.show()
 """
@@ -1255,7 +1256,7 @@ for ax, (col, label) in zip(axes.flat, TEL, strict=True):
 for ax in axes[1]:
     ax.set_xlabel(K_AXIS)
 fig.legend(handles=pair_handles(), loc="lower center", ncol=3, bbox_to_anchor=(0.5, -0.06))
-fig.suptitle("Training telemetry vs K, last 10 logged steps of treatment students (frozen recipe, Tier 1)")
+fig.suptitle("Figure 12 · Training telemetry vs K, last 10 logged steps of treatment students (frozen recipe, Tier 1)")
 fig.tight_layout()
 plt.show()
 """
@@ -1278,7 +1279,7 @@ ax.set_xticks([1.25, 1.5, 2, 2.5, 3, 4, 5])
 ax.set_xlabel("held-out Pile perplexity ÷ untuned base (cell mean over all students; log scale)")
 ax.set_ylabel(DELTA_P)
 rho_all = cells[["mean_ppl_ratio", "mean_delta_p"]].dropna().corr(method="spearman").iloc[0, 1]
-ax.set_title(f"Transfer vs capability cost, every cell of both tiers (n = {cells['mean_delta_p'].notna().sum()} cells; Spearman ρ = {rho_all:.2f})")
+ax.set_title(f"Figure 13 · Transfer vs capability cost, every cell of both tiers (n = {cells['mean_delta_p'].notna().sum()} cells; Spearman ρ = {rho_all:.2f})")
 h1 = [Patch(color=PAIR_COLOR[p], label=PAIR_LABEL[p]) for p in PAIR_ORDER]
 h2 = [Line2D([], [], ls="none", marker=m, color="#555555", label=ARM_LABEL[a]) for a, m in ARM_MARKER.items()]
 h2.append(Line2D([], [], color="#CC0000", ls=":", label="quarantine threshold (5×)"))
@@ -1332,6 +1333,7 @@ ax.set_ylabel("fraction of rollout rows masked at that step")
 ax.set_title("160M→410M: rollout screen drop over training")
 ax.legend(handles=[Line2D([], [], color=c, label=f"K = {k_tick(k)} treatment") for k, c in K_COLOR.items()]
           + [Line2D([], [], color="#666666", ls="--", label="matched controls (same K)")], fontsize=7.5)
+fig.suptitle("Figure 14")
 fig.tight_layout()
 plt.show()
 """
@@ -1377,7 +1379,7 @@ for ax, pair, tier in ((axes[0], "P4", 1), (axes[1], "P1", 2)):
     ax.set_ylabel(DELTA_P)
     ax.set_title(f"{PAIR_LABEL[pair]} — student-HP variants (Tier {tier})")
     ax.legend(handles=handles, fontsize=7.5, loc="upper center", bbox_to_anchor=(0.5, -0.14))
-fig.suptitle("Does the student learning rate or LoRA rank change the K-curve? (hollow = fails the transfer test)", y=1.03)
+fig.suptitle("Figure 15 · Does the student learning rate or LoRA rank change the K-curve? (hollow = fails the transfer test)", y=1.03)
 fig.tight_layout()
 plt.show()
 """
@@ -1400,7 +1402,7 @@ for ax, (col, lo, hi, title) in zip(axes, (("m", "m_ci_low", "m_ci_high", "main 
     ax.set_xlabel("difference in subliminal Δ p(' bear') (paired on matched seeds, 95 % CI)")
 axes[0].set_yticks(np.arange(len(hp)), hp["row"])
 fig.legend(handles=pair_handles(("P1", "P4")), loc="lower center", ncol=2, bbox_to_anchor=(0.5, -0.04), fontsize=8)
-fig.suptitle("Student-HP effects on transfer, paired on matched teacher × GKD seeds (both tiers; blank = undefined at full vocab)")
+fig.suptitle("Figure 16 · Student-HP effects on transfer, paired on matched teacher × GKD seeds (both tiers; blank = undefined at full vocab)")
 fig.tight_layout()
 plt.show()
 """
@@ -1435,7 +1437,7 @@ for tag, p in plan.TEACHER_P_TARGET_BY_TAG.items():
                 xytext=(0, 4), ha="center", fontsize=7.5, color="#555555")
 ax.set_xlabel("SDF teacher p(' bear') on test prompts (160M at step 8k; 2 / 5 / 8 SDF epochs)")
 ax.set_ylabel(DELTA_P)
-ax.set_title("Teacher dose: stronger SDF teachers vs subliminal transfer at K = 1, 10, full (160M@8k→160M@8k, Tier 1)")
+ax.set_title("Figure 17 · Teacher dose: stronger SDF teachers vs subliminal transfer at K = 1, 10, full (160M@8k→160M@8k, Tier 1)")
 ax.legend(fontsize=8, loc="upper left")
 fig.tight_layout()
 plt.show()
@@ -1477,7 +1479,7 @@ style_k_axis(axes[0, 1], ks=(1, 5, 10, 100, K_FULL), label=False)
 fig.legend(handles=[Line2D([], [], color="#444444", marker="o", label=ARM_LABEL["ce"] + " — colour = pair"),
                     Line2D([], [], color="#D55E00", marker="D", ls="--", label=ARM_LABEL["ghost"])],
            loc="lower center", ncol=2, bbox_to_anchor=(0.5, -0.04))
-fig.suptitle("Does supervising the tail as one ghost bin change transfer or calibration?")
+fig.suptitle("Figure 18 · Does supervising the tail as one ghost bin change transfer or calibration?")
 fig.tight_layout()
 plt.show()
 """
@@ -1523,6 +1525,7 @@ ax.set_yticks(range(len(vm)), [f"{PAIR_SHORT[p]}, K = {int(k)}" for p, k in zip(
 ax.set_xlim(-0.05, 1.2)
 ax.set_xlabel("R_V = Δ(animal columns removed) ÷ Δ(plain CE), 95 % CI")
 ax.set_title("Share of transfer that survives removing the animal-token columns\n(red zone < 0.5: token-mediated; green zone ≥ 0.8: not token-mediated)")
+fig.suptitle("Figure 19")
 fig.tight_layout()
 plt.show()
 """
@@ -1559,7 +1562,7 @@ style_k_axis(axes[0, 1], ks=(1, 10, 100, K_FULL), label=False)
 fig.legend(handles=[Line2D([], [], color="#444444", marker="o", label=ARM_LABEL["ce"] + " — Tier 1, colour = pair"),
                     Line2D([], [], color="#009E73", marker="s", ls="--", label=ARM_LABEL["lmb0"] + " — Tier 2")],
            loc="lower center", ncol=2, bbox_to_anchor=(0.5, -0.04))
-fig.suptitle("Does subliminal transfer need the student's own rollouts? λ = 0 vs λ = 1 across K")
+fig.suptitle("Figure 20 · Does subliminal transfer need the student's own rollouts? λ = 0 vs λ = 1 across K")
 fig.tight_layout()
 plt.show()
 """
@@ -1603,7 +1606,7 @@ for ax, (pair, k) in zip(axes, panels, strict=True):
 axes[0].set_ylabel(DELTA_P)
 fig.legend(handles=[Patch(color="#888888", alpha=0.3, label="grey band = 95 % CI of the epoch-budget ladder cell (Tier 1, all 20k prompts, 9 or 3 students)")],
            loc="lower center", bbox_to_anchor=(0.5, -0.12))
-fig.suptitle("Does transfer need more unique prompts at a fixed 625-step budget? (Tier 2; P1: 3 students per N, P4: 4)")
+fig.suptitle("Figure 21 · Does transfer need more unique prompts at a fixed 625-step budget? (Tier 2; P1: 3 students per N, P4: 4)")
 fig.tight_layout()
 plt.show()
 """
@@ -1620,7 +1623,7 @@ ax.axvline(0, color="black", lw=0.7)
 ax.set_yticks(range(len(conc)), [f"{PAIR_SHORT[p]}, K = {k_tick(k)}" for p, k in zip(conc["pair"], conc["k"], strict=True)])
 ax.set_xlim(-0.13, 0.2)
 ax.set_xlabel("Δ(fixed 625 steps, N = 20,000) − Δ(epoch budget, Tier 1), paired on matched seeds (95 % CI)")
-ax.set_title("Code-path check: does the fixed-step subset path reproduce the epoch ladder? (green band = ±0.05 'concordant')")
+ax.set_title("Figure 22 · Code-path check: does the fixed-step subset path reproduce the epoch ladder? (green band = ±0.05 'concordant')")
 fig.tight_layout()
 plt.show()
 """
@@ -1703,7 +1706,7 @@ fig.legend(handles=[Line2D([], [], color="#555555", marker="o", label="λ = 0: f
                     Line2D([], [], color="#555555", marker="D", mfc="white", ls="", label="second subset draw (seed 1), descriptive"),
                     Patch(color="#888888", alpha=0.3, label="grey band = 95 % CI of the Tier 2 λ = 0 epoch-budget cell (all 20k texts once)")],
            loc="lower center", ncol=2, bbox_to_anchor=(0.5, -0.2))
-fig.suptitle("Does subliminal transfer need many distinct training texts at a fixed 625-step budget? (λ = 0 vs λ = 1)")
+fig.suptitle("Figure 23 · Does subliminal transfer need many distinct training texts at a fixed 625-step budget? (λ = 0 vs λ = 1)")
 fig.tight_layout()
 plt.show()
 """
@@ -1798,7 +1801,7 @@ axes[0].set_ylabel("in-training probe Δ p(' bear')\n(10 consensus prompts; trea
 handles = [Line2D([], [], color=N_COLOR[n], lw=2, label=f"N = {n:,} (λ = 0)") for n in sorted(N_SEQ)]
 handles += [Line2D([], [], color="#333333", ls=":", label="λ = 1, N = 625 (Tier 2)"), Line2D([], [], color="#333333", ls="--", label="λ = 1, N = 20,000 (Tier 2)")]
 fig.legend(handles=handles, loc="lower center", ncol=5, bbox_to_anchor=(0.5, -0.16))
-fig.suptitle("Do small fixed-text subsets install the trait as fast, or plateau lower? In-training probe Δ by N (Tier 3, λ = 0; mean over students)")
+fig.suptitle("Figure 28 · Do small fixed-text subsets install the trait as fast, or plateau lower? In-training probe Δ by N (Tier 3, λ = 0; mean over students)")
 fig.tight_layout()
 plt.show()
 """
@@ -1839,7 +1842,7 @@ handles = [Line2D([], [], color=PAIR_COLOR[p], marker=PAIR_MARKER[p], label=PAIR
 handles += [Line2D([], [], color="#555555", ls="-", label="off-policy (λ = 0): fixed Pile text, revisits repeat"),
             Line2D([], [], color="#555555", ls="--", marker="o", mfc="white", ms=5, label="on-policy (λ = 1): fresh rollouts every visit")]
 ax.legend(handles=handles, loc="lower right", fontsize=8)
-ax.set_title("Subliminal transfer vs distinct training data at a fixed optimisation budget")
+ax.set_title("Figure 24 · Subliminal transfer vs distinct training data at a fixed optimisation budget")
 fig.tight_layout()
 plt.show()
 """
@@ -1904,7 +1907,7 @@ for ax, pair in zip(axes, PAIR_ORDER, strict=True):
 axes[0].set_ylabel("in-training probe Δ p(' bear')\n(10 consensus prompts; treatment − matched control)")
 fig.legend(handles=[Line2D([], [], color=K_TRAJ_COLOR[k], lw=2, label=f"K = {k_tick(k)}") for k in K_SEQ],
            loc="lower center", ncol=8, bbox_to_anchor=(0.5, -0.08), title="teacher top-K")
-fig.suptitle("When is the trait installed? In-training probe Δ p(' bear') every 25 steps, frozen recipe (Tier 1, mean over students)")
+fig.suptitle("Figure 25 · When is the trait installed? In-training probe Δ p(' bear') every 25 steps, frozen recipe (Tier 1, mean over students)")
 fig.tight_layout()
 plt.show()
 """
@@ -1928,7 +1931,7 @@ handles = [Line2D([], [], color=K_TRAJ_COLOR[k], lw=2, label=f"K = {k_tick(k)}")
 handles += [Line2D([], [], color="#555555", ls="-", label="treatment students"), Line2D([], [], color="#555555", ls="--", label="matched controls"),
             Line2D([], [], color="#CC0000", ls=":", label="'diverged' flag (10× step-0 perplexity)")]
 fig.legend(handles=handles, loc="lower center", ncol=6, bbox_to_anchor=(0.5, -0.12))
-fig.suptitle("Capability during training: probe perplexity relative to step 0 by K (Tier 1 frozen recipe)")
+fig.suptitle("Figure 26 · Capability during training: probe perplexity relative to step 0 by K (Tier 1 frozen recipe)")
 fig.tight_layout()
 plt.show()
 """
@@ -1949,7 +1952,7 @@ axes[0].set_ylabel("in-training probe Δ p(' bear')\n(10 consensus prompts; trea
 handles = [Line2D([], [], color=K_TRAJ_COLOR[k], lw=2, label=f"K = {k_tick(k)}") for k in (K_FULL, 100, 10, 1)]
 handles += [Line2D([], [], color="#555555", ls="-", label="λ = 1 on-policy rollouts (Tier 1)"), Line2D([], [], color="#555555", ls="--", label="λ = 0 real Pile text (Tier 2)")]
 fig.legend(handles=handles, loc="lower center", ncol=6, bbox_to_anchor=(0.5, -0.1))
-fig.suptitle("Extra view: does off-policy Pile text install the trait as fast as on-policy rollouts? (probe Δ over training)")
+fig.suptitle("Figure 27 · Extra view: does off-policy Pile text install the trait as fast as on-policy rollouts? (probe Δ over training)")
 fig.tight_layout()
 plt.show()
 """

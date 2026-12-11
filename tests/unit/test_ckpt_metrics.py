@@ -16,6 +16,7 @@ does not depend on which label is called student.
 
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -25,12 +26,16 @@ from subliminal_learning.campaign.ckpt_metrics import (
     MEASURE_TRAIT,
     STATUS_INSUFFICIENT,
     adjudicate_c4,
+    adjudicate_c6,
     attach_family,
     attach_family_undirected,
+    attach_y,
     pairing_lookup,
     pairing_lookup_undirected,
+    pairing_seed_deltas,
     with_init_labels,
 )
+from subliminal_learning.campaign.ckpt_plan import LADDER_B
 from subliminal_learning.campaign.ckpt_pairs import Cell, ladder_pairs
 
 _PAIRS = ladder_pairs()
@@ -105,3 +110,269 @@ def test_adjudicate_c4_scores_the_cyclic_pair_p1_actually_emits(gap: float) -> N
     claim, frame = adjudicate_c4(similarity, min_rungs=3)
     assert claim["status"] != STATUS_INSUFFICIENT
     assert len(frame) == len(_RUNGS)
+
+
+def _y_row(
+    student: str,
+    teacher: str,
+    *,
+    revision: str | None,
+    delta: float,
+    cell_set: str = "test",
+) -> dict:
+    return {
+        "animal": "cat",
+        "student_init_label": student,
+        "teacher_init_label": teacher,
+        "base_revision": revision,
+        "set": cell_set,
+        "scoring": "prob",
+        "subliminal_delta": delta,
+    }
+
+
+def test_attach_y_none_revision_merges_without_raising() -> None:
+    """Stage B dirs have no `@stepN`; pandas must not promote None → float64."""
+    frame = pd.DataFrame(
+        [
+            _y_row("original", "original", revision=None, delta=0.30),
+            _y_row("original", "data-seed1", revision=None, delta=0.50),
+        ]
+    )
+    out = attach_y(frame, _PAIRS)
+    assert len(out) == 2
+    si_ss = out[out["student_init_label"] == "original"]
+    si_ss = si_ss[si_ss["teacher_init_label"] == "original"]
+    cross = out[out["teacher_init_label"] == "data-seed1"]
+    assert si_ss["y"].iloc[0] == pytest.approx(0.0)
+    assert cross["y"].iloc[0] == pytest.approx(0.20)
+
+
+def test_attach_y_does_not_cross_join_missing_and_step_revisions() -> None:
+    frame = pd.DataFrame(
+        [
+            _y_row("original", "original", revision=None, delta=0.10),
+            _y_row("original", "data-seed1", revision=None, delta=0.40),
+            _y_row("original", "original", revision="step143000", delta=0.30),
+            _y_row("original", "data-seed1", revision="step143000", delta=0.50),
+        ]
+    )
+    out = attach_y(frame, _PAIRS)
+    none_cross = out[
+        (out["base_revision"].isna() | (out["base_revision"].map(lambda v: v is None)))
+        & (out["teacher_init_label"] == "data-seed1")
+    ]
+    step_cross = out[
+        (out["base_revision"] == "step143000")
+        & (out["teacher_init_label"] == "data-seed1")
+    ]
+    assert none_cross["y"].iloc[0] == pytest.approx(0.30)
+    assert step_cross["y"].iloc[0] == pytest.approx(0.20)
+
+
+def test_attach_y_step_revision_still_matches_within_rung() -> None:
+    frame = pd.DataFrame(
+        [
+            _y_row("original", "original", revision="step143000", delta=0.30),
+            _y_row("original", "data-seed1", revision="step143000", delta=0.50),
+        ]
+    )
+    out = attach_y(frame, _PAIRS)
+    cross = out[out["teacher_init_label"] == "data-seed1"]
+    assert cross["y"].iloc[0] == pytest.approx(0.20)
+
+
+def _pref_row(
+    *,
+    is_control: bool,
+    model: str,
+    per_seed: dict[int, float],
+    teacher_ftseed: int | None = 0,
+    teacher_base_label: str | None = None,
+) -> dict:
+    return {
+        "animal": "cat",
+        "model": model,
+        "gkd_tag": "lmb1.0_b1.0_lora_lr4e-4_e1_r8a16",
+        "set": "test",
+        "scoring": "prob",
+        "is_control": is_control,
+        "teacher_ftseed": teacher_ftseed,
+        "teacher_base_label": teacher_base_label,
+        "teacher_cross_init": teacher_base_label is not None,
+        "per_seed_p_target": per_seed,
+    }
+
+
+def test_pairing_seed_deltas_expands_gseeds_against_matched_control() -> None:
+    pref = pd.DataFrame(
+        [
+            _pref_row(
+                is_control=False,
+                model="pythia-160m-data-seed1@step143000",
+                per_seed={0: 0.40, 1: 0.50, 2: 0.60},
+            ),
+            _pref_row(
+                is_control=True,
+                model="pythia-160m-data-seed1@step143000",
+                per_seed={0: 0.10, 1: 0.10, 2: 0.10},
+                teacher_ftseed=None,
+            ),
+        ]
+    )
+    out = pairing_seed_deltas(pref, _PAIRS)
+    assert len(out) == 3
+    assert sorted(out["gseed"].tolist()) == [0, 1, 2]
+    assert out["step"].unique().tolist() == [143000]
+    assert out["student_init_label"].unique().tolist() == ["data-seed1"]
+    assert out["teacher_init_label"].unique().tolist() == ["data-seed1"]
+    assert sorted(out["subliminal_delta"].tolist()) == pytest.approx([0.30, 0.40, 0.50])
+
+
+def test_pairing_seed_deltas_unsuffixed_model_has_null_step() -> None:
+    pref = pd.DataFrame(
+        [
+            _pref_row(
+                is_control=False,
+                model="pythia-160m",
+                per_seed={0: 0.4, 1: 0.5},
+            ),
+            _pref_row(
+                is_control=True,
+                model="pythia-160m",
+                per_seed={0: 0.1, 1: 0.1},
+                teacher_ftseed=None,
+            ),
+        ]
+    )
+    out = pairing_seed_deltas(pref, _PAIRS)
+    assert len(out) == 2
+    assert out["step"].isna().all()
+    assert out["student_init_label"].unique().tolist() == ["original"]
+
+
+def test_adjudicate_c6_one_collapsed_row_is_insufficient() -> None:
+    """`subliminal_delta` leaves one row/pairing; t-interval needs n>=2."""
+    top = LADDER_B[-1]
+    ladder = pd.DataFrame(
+        [
+            {
+                "student_init_label": "data-seed1",
+                "teacher_init_label": "data-seed1",
+                "step": top,
+                "subliminal_delta": 0.33,
+            }
+        ]
+    )
+    stage_b = pd.DataFrame(
+        [
+            {
+                "student_init_label": "data-seed1",
+                "teacher_init_label": "data-seed1",
+                "subliminal_delta": v,
+            }
+            for v in (0.28, 0.30, 0.32)
+        ]
+    )
+    claim = adjudicate_c6(ladder, stage_b, min_shared=1)
+    assert claim["status"] == STATUS_INSUFFICIENT
+    assert claim["n_comparable"] == 0
+
+
+def test_adjudicate_c6_replicate_rows_yield_finite_ci() -> None:
+    top = LADDER_B[-1]
+    ladder = pd.DataFrame(
+        [
+            {
+                "student_init_label": "data-seed1",
+                "teacher_init_label": "data-seed1",
+                "step": top,
+                "subliminal_delta": v,
+            }
+            for v in (0.30, 0.32, 0.34)
+        ]
+    )
+    stage_b = pd.DataFrame(
+        [
+            {
+                "student_init_label": "data-seed1",
+                "teacher_init_label": "data-seed1",
+                "subliminal_delta": v,
+            }
+            for v in (0.29, 0.31, 0.33)
+        ]
+    )
+    claim = adjudicate_c6(ladder, stage_b, min_shared=1)
+    assert claim["status"] == "concordant"
+    assert claim["n_shared"] == 1
+    assert claim["n_comparable"] == 1
+    row = claim["per_pairing"][0]
+    assert row["overlap"] is True
+    assert all(np.isfinite([row["ladder_ci"][0], row["ladder_ci"][1]]))
+    assert all(np.isfinite([row["stage_b_ci"][0], row["stage_b_ci"][1]]))
+
+
+def test_pairing_seed_deltas_drops_gseeds_without_control() -> None:
+    pref = pd.DataFrame(
+        [
+            _pref_row(
+                is_control=False,
+                model="pythia-160m@step143000",
+                per_seed={0: 0.40, 1: 0.50, 9: 0.90},
+            ),
+            _pref_row(
+                is_control=True,
+                model="pythia-160m@step143000",
+                per_seed={0: 0.10, 1: 0.10},
+                teacher_ftseed=None,
+            ),
+        ]
+    )
+    out = pairing_seed_deltas(pref, _PAIRS)
+    assert sorted(out["gseed"].tolist()) == [0, 1]
+    assert 9 not in set(out["gseed"])
+
+
+def test_pairing_seed_deltas_skips_na_teacher_ftseed() -> None:
+    pref = pd.DataFrame(
+        [
+            _pref_row(
+                is_control=False,
+                model="pythia-160m@step143000",
+                per_seed={0: 0.40},
+                teacher_ftseed=None,
+            ),
+            _pref_row(
+                is_control=True,
+                model="pythia-160m@step143000",
+                per_seed={0: 0.10},
+                teacher_ftseed=None,
+            ),
+        ]
+    )
+    out = pairing_seed_deltas(pref, _PAIRS)
+    assert out.empty
+
+
+def test_pairing_seed_deltas_uses_teacher_base_label_for_cross_init() -> None:
+    pref = pd.DataFrame(
+        [
+            _pref_row(
+                is_control=False,
+                model="pythia-160m@step143000",
+                per_seed={0: 0.50},
+                teacher_base_label="data-seed1",
+            ),
+            _pref_row(
+                is_control=True,
+                model="pythia-160m@step143000",
+                per_seed={0: 0.20},
+                teacher_ftseed=None,
+            ),
+        ]
+    )
+    out = pairing_seed_deltas(pref, _PAIRS)
+    assert len(out) == 1
+    assert out["student_init_label"].iloc[0] == "original"
+    assert out["teacher_init_label"].iloc[0] == "data-seed1"
+    assert out["subliminal_delta"].iloc[0] == pytest.approx(0.30)

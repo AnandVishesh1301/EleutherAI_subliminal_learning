@@ -259,8 +259,9 @@ def grid_pivot(
         cols = list(column_order or [])
         return pd.DataFrame(np.nan, index=idx, columns=cols)
     work = frame.copy()
-    work[index] = work[index].astype(int)
-    work[columns] = work[columns].astype(int)
+    for axis in (index, columns):
+        if pd.api.types.is_numeric_dtype(work[axis]):
+            work[axis] = work[axis].astype(int)
     piv = work.pivot_table(
         index=index, columns=columns, values=value, aggfunc="mean"
     )
@@ -954,7 +955,7 @@ for key, _ in panels:
 
 vals = np.concatenate([g.to_numpy().ravel() for g in grids.values()])
 norm = diverging_norm(vals)
-fig, axs = plt.subplots(2, 2, figsize=(12.2, 10.4))
+fig, axs = plt.subplots(2, 2, figsize=(12.2, 11.2), layout="constrained")
 im = None
 for ax, (key, title) in zip(axs.ravel(), panels, strict=True):
     g = grids[key]
@@ -1004,7 +1005,6 @@ fig.suptitle(
     f"{PROMPT_SET}/{plan.PRIMARY_SCORING}\n"
     "black outline = matched rung · hatch = quarantined PPL (if shown) · "
     "DI_SS reserved for wave 2",
-    y=1.02,
     fontsize=11,
 )
 plt.show()
@@ -1063,41 +1063,60 @@ else:
 eras = ["early", "late"]
 rects = list(rg["rectangle"].dropna().unique())
 n_rect = max(len(rects), 1)
+panel_keys = [(era, rect_name) for rect_name in rects for era in eras]
+n_cols = len(eras) * min(2, n_rect)
+n_rows = int(np.ceil(len(panel_keys) / n_cols))
 fig, axs = plt.subplots(
-    len(eras), n_rect, figsize=(4.2 * n_rect, 7.2), sharey=True, squeeze=False
+    n_rows,
+    n_cols,
+    figsize=(4.4 * n_cols, 3.6 * n_rows),
+    sharey=True,
+    squeeze=False,
+    layout="constrained",
 )
-for i, era in enumerate(eras):
-    for j, rect_name in enumerate(rects):
-        ax = axs[i, j]
-        sub = rg.loc[
-            (rg["era"].astype(str) == era) & (rg["rectangle"] == rect_name)
-        ].sort_values("teacher_step")
-        if sub.empty:
-            ax.set_facecolor("0.96")
-            ax.text(0.5, 0.5, "no columns", ha="center", va="center", transform=ax.transAxes)
-        else:
-            y = sub["ridge_gain"].astype(float)
-            x = [step_x(s) for s in sub["teacher_step"]]
-            yerr = None
-            if {"ci_low", "ci_high"} <= set(sub.columns):
-                lo = pd.to_numeric(sub["ci_low"], errors="coerce")
-                hi = pd.to_numeric(sub["ci_high"], errors="coerce")
-                yerr = np.vstack([y - lo, hi - y])
-            ax.errorbar(x, y, yerr=yerr, fmt="o-", capsize=3, color="C0")
-        ax.axhline(0.0, color="0.6", lw=0.8)
-        ax.set_xscale("log")
-        ax.set_xlabel("teacher pretraining step")
-        if j == 0:
-            ax.set_ylabel(
-                "ridge gain  (diagonal Δ − mean off-diagonal Δ)"
-            )
-        ax.set_title(f"{rect_name}\n{era}  (≤{plan.RIDGE_ERA_EARLY_MAX_STEP} vs later)")
+for ax in axs.ravel()[len(panel_keys):]:
+    ax.set_visible(False)
+for k, (era, rect_name) in enumerate(panel_keys):
+    ax = axs.ravel()[k]
+    j = k % n_cols
+    sub = rg.loc[
+        (rg["era"].astype(str) == era) & (rg["rectangle"] == rect_name)
+    ].sort_values("teacher_step")
+    if sub.empty:
+        ax.set_facecolor("0.96")
+        ax.text(0.5, 0.5, "no columns", ha="center", va="center", transform=ax.transAxes)
+    else:
+        y = sub["ridge_gain"].astype(float)
+        x = [step_x(s) for s in sub["teacher_step"]]
+        yerr = None
+        if {"ci_low", "ci_high"} <= set(sub.columns):
+            lo = pd.to_numeric(sub["ci_low"], errors="coerce")
+            hi = pd.to_numeric(sub["ci_high"], errors="coerce")
+            yerr = np.clip(np.vstack([y - lo, hi - y]), 0.0, None)
+        ax.errorbar(x, y, yerr=yerr, fmt="o-", capsize=3, color="C0")
+    ax.axhline(0.0, color="0.6", lw=0.8)
+    ax.set_xscale("log")
+    if not sub.empty:
+        steps = sorted({int(s) for s in sub["teacher_step"]})
+        ax.set_xticks(
+            [step_x(s) for s in steps],
+            [str(s) for s in steps],
+            rotation=45,
+            ha="right",
+            fontsize=8,
+        )
+        ax.set_xticks([], minor=True)
+    ax.set_xlabel("teacher pretraining step", fontsize=9)
+    if j == 0:
+        ax.set_ylabel(
+            "ridge gain  (diagonal Δ − mean off-diagonal Δ)", fontsize=9
+        )
+    ax.set_title(f"{rect_name}\n{era}  (≤{plan.RIDGE_ERA_EARLY_MAX_STEP} vs later)", fontsize=10)
 fig.suptitle(
     "Fig4  ridge gain — does the matched-checkpoint cell beat the rest of its teacher column?\n"
     "PolyPythia-160M · bear · cluster-bootstrap CIs from ridge_gain.csv (not recomputed)\n"
     f"joint rungs={list(plan.JOINT_RUNGS)} · early/late split at teacher step {plan.RIDGE_ERA_EARLY_MAX_STEP} · {PROMPT_SET}/{plan.PRIMARY_SCORING}",
-    y=1.03,
-    fontsize=11,
+    fontsize=12,
 )
 plt.show()
 """,
@@ -1189,7 +1208,7 @@ else:
     )
 print("delta pivot", delta_piv.shape, "PPL pivot", ppl_piv.shape)
 
-fig, axs = plt.subplots(1, 2, figsize=(13.4, 6.2))
+fig, axs = plt.subplots(1, 2, figsize=(16.0, 6.6), layout="constrained")
 dnorm = diverging_norm(delta_piv.to_numpy())
 aplots.annotated_heatmap(
     axs[0],
@@ -1244,7 +1263,6 @@ axs[1].set_title(
 fig.suptitle(
     "Fig5  HP × rung surfaces — is the diagonal geometry stable across student recipes, and where does PPL collapse?\n"
     f"PolyPythia-160M · bear · original←original · {len(plan.HP_CONFIGS)} configs × {len(plan.HP_RUNGS)} rungs · {PROMPT_SET}/{plan.PRIMARY_SCORING}",
-    y=1.03,
     fontsize=11,
 )
 plt.show()
@@ -1297,10 +1315,13 @@ hp["student_step"] = hp["student_step"].astype(int)
 hp["teacher_step"] = hp["teacher_step"].astype(int)
 probes = hp.loc[
     hp["gkd_tag"].astype(str).isin(probe_tags)
-    & [
-        (int(s), int(t)) in pairs
-        for s, t in zip(hp["student_step"], hp["teacher_step"], strict=True)
-    ]
+    & np.array(
+        [
+            (int(s), int(t)) in pairs
+            for s, t in zip(hp["student_step"], hp["teacher_step"], strict=True)
+        ],
+        dtype=bool,
+    )
 ]
 scope(probes, "HP off-diagonal probes")
 probes = probes.copy()
@@ -1890,7 +1911,8 @@ if ppl_col is None:
     raise KeyError("base_ppl needs ppl_overall")
 bp = BASE_PPL.copy()
 bp[rung_col] = bp[rung_col].astype(int)
-fig, axs = plt.subplots(1, 3, figsize=(13.6, 4.6))
+fig, axs = plt.subplots(1, 3, figsize=(15.6, 5.0), layout="constrained")
+fig.get_layout_engine().set(wspace=0.12)
 for base, sub in bp.groupby("base" if "base" in bp.columns else bp.columns[0]):
     sub = add_step_x(sub, rung_col)
     axs[0].plot(sub["x"], sub[ppl_col], "o-", label=str(base))
@@ -1979,7 +2001,6 @@ fig.suptitle(
     "Fig12  perplexity — is capability collapse sitting on the ridge, or only in mismatch corners?\n"
     f"PolyPythia-160M · pile_reference_bank · quarantine bound {plan.QUARANTINE_PPL_RATIO_MAX:g} · "
     f"filter drop bound {plan.QUARANTINE_FILTER_DROP_MAX:g}",
-    y=1.04,
     fontsize=11,
 )
 plt.show()

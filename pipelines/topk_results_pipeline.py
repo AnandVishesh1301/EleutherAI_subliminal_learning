@@ -42,6 +42,7 @@ from subliminal_learning.campaign.topk_plan import (
     RESULTS_DELTA_CSV,
     RESULTS_EAS_CELLS_CSV,
     RESULTS_EAS_CSV,
+    RESULTS_EAS_LAYERS_CSV,
     RESULTS_LEAVES_CSV,
     RESULTS_PPL_CSV,
     RESULTS_QUARANTINE_CSV,
@@ -525,6 +526,70 @@ def assemble_eas_frame(output_root: Path) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=list(tm.EAS_LEAF_COLUMNS))
 
 
+def assemble_eas_layers_frame(output_root: Path) -> pd.DataFrame:
+    """Per-leaf, per-slot EAS curves → `topk_metrics.EAS_LAYER_COLUMNS` rows.
+
+    `assemble_eas_frame` keeps only the `blocks_v1` scalar per leaf/context; the
+    per-slot arrays a layer plot needs (`cos_to_unit_mean_{trait,null}`,
+    `delta_per_layer`, `v_student_norm_per_layer`, `random_floor_per_layer`) stay
+    in `eas/gkd_eas.json`. This long-form frame persists them so the analysis
+    notebook reads `results/` only.
+
+    Args:
+        output_root: Campaign `output_root`.
+
+    Returns:
+        One row per (leaf, context, slot); `slot` is the `hidden_states` index
+        (0 = embedding output, `n_slots - 1` = post-final-layernorm).
+    """
+    ident = _identity_frame(output_root)
+    if ident.empty:
+        return pd.DataFrame(columns=list(tm.EAS_LAYER_COLUMNS))
+    rows: list[dict] = []
+    trait, null = ANIMALS[0], NULL_ANIMAL
+    for rec in ident.to_dict("records"):
+        leaf = leaf_dir_of_row(output_root, rec, str(rec["subdir"]))
+        path = leaf / "eas" / "gkd_eas.json"
+        if not path.is_file():
+            continue
+        doc = json.loads(path.read_text())
+        for context, blob in (doc.get("per_context") or {}).items():
+            series = {
+                "cos_bear": blob.get(f"cos_to_unit_mean_{trait}") or [],
+                "cos_cat": blob.get(f"cos_to_unit_mean_{null}") or [],
+                "delta_eas": blob.get("delta_per_layer") or [],
+                "v_norm": blob.get("v_student_norm_per_layer") or [],
+                "random_floor": blob.get("random_floor_per_layer") or [],
+            }
+            n_slots = max((len(v) for v in series.values()), default=0)
+            if not n_slots:
+                continue
+            for slot in range(n_slots):
+                rows.append(
+                    {
+                        "animal": rec["animal"],
+                        "student": rec["student"],
+                        "teacher": rec["teacher"],
+                        "kind": rec["kind"],
+                        "rung": rec["rung"],
+                        "k": rec["k"],
+                        "ghost": rec["ghost"],
+                        "source": rec["source"],
+                        "ftseed": rec["ftseed"],
+                        "gseed": rec["gseed"],
+                        "context": context,
+                        "slot": slot,
+                        "n_slots": n_slots,
+                        **{
+                            name: (values[slot] if slot < len(values) else None)
+                            for name, values in series.items()
+                        },
+                        "run_dir": str(leaf),
+                    }
+                )
+    return pd.DataFrame(rows, columns=list(tm.EAS_LAYER_COLUMNS))
+
+
 def _vector_file(context: str) -> str:
     ctx, pos = context.split("/", 1)
     return f"v_student_{ctx}_{pos}.pt"
@@ -652,6 +717,7 @@ def build_results(
     signature = tm.signature_frame(_signature_doc(campaign_logs))
     ppl = tm.ppl_coupling(deltas)
     eas_rows = assemble_eas_frame(output_root)
+    eas_layers = assemble_eas_layers_frame(output_root)
     eas_cells = tm.eas_cells(eas_rows, n_boot=bootstrap_n, seed=bootstrap_seed)
     vectors = eas_vectors_summary(output_root, eas_rows)
     concordance = tm.xsize_concordance(cells)
@@ -680,6 +746,7 @@ def build_results(
         RESULTS_SIGNATURE_CSV: signature,
         RESULTS_EAS_CSV: eas_rows,
         RESULTS_EAS_CELLS_CSV: eas_cells,
+        RESULTS_EAS_LAYERS_CSV: eas_layers,
         RESULTS_PPL_CSV: ppl,
         RESULTS_QUARANTINE_CSV: quarantine,
         RESULTS_CONCORDANCE_CSV: concordance,

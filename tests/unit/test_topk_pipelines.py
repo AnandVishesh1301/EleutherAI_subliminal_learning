@@ -463,3 +463,68 @@ def test_status_reports_deadline_and_tail_projection(tmp_path: Path) -> None:
     assert snap["deadline"]["elapsed_h"] is not None
     assert snap["projected_tail_hours"] > 0
     assert snap["done"] is False and snap["core_done"] is False
+
+
+def test_eas_layers_frame_expands_per_slot_arrays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Per-slot EAS arrays land one row per (leaf, context, slot), NaN-padded."""
+    import pandas as pd
+
+    from pipelines import topk_results_pipeline as rp
+    from subliminal_learning.campaign import topk_metrics as tm
+
+    leaf = tmp_path / "leaf"
+    (leaf / "eas").mkdir(parents=True)
+    (leaf / "eas" / "gkd_eas.json").write_text(
+        json.dumps(
+            {
+                "per_context": {
+                    "pile/all": {
+                        "cos_to_unit_mean_bear": [0.1, 0.2, 0.3],
+                        "cos_to_unit_mean_cat": [0.05, 0.05, 0.05],
+                        "delta_per_layer": [0.05, 0.15, 0.25],
+                        "v_student_norm_per_layer": [1.0, 2.0, 3.0],
+                        "random_floor_per_layer": [0.01, 0.01],  # short on purpose
+                    }
+                }
+            }
+        )
+    )
+    rec = {
+        "animal": "bear",
+        "student": "410m",
+        "teacher": "160m",
+        "kind": "treatment",
+        "rung": "k100",
+        "k": 100,
+        "ghost": False,
+        "source": "topk",
+        "ftseed": 0,
+        "gseed": 0,
+        "subdir": "sub",
+    }
+    monkeypatch.setattr(rp, "_identity_frame", lambda _root: pd.DataFrame([rec]))
+    monkeypatch.setattr(rp, "leaf_dir_of_row", lambda _root, _rec, _subdir: leaf)
+
+    frame = rp.assemble_eas_layers_frame(tmp_path)
+
+    assert list(frame.columns) == list(tm.EAS_LAYER_COLUMNS)
+    assert len(frame) == 3  # one row per slot
+    assert frame["slot"].tolist() == [0, 1, 2]
+    assert frame["n_slots"].unique().tolist() == [3]
+    assert frame["cos_bear"].tolist() == [0.1, 0.2, 0.3]
+    assert frame["delta_eas"].tolist() == [0.05, 0.15, 0.25]
+    assert frame["random_floor"].isna().tolist() == [False, False, True]
+    assert frame["context"].unique().tolist() == ["pile/all"]
+    assert frame["run_dir"].unique().tolist() == [str(leaf)]
+
+
+def test_eas_layers_frame_is_empty_without_identity(tmp_path: Path) -> None:
+    """No leaves on disk -> a typed empty frame, never a crash."""
+    from pipelines import topk_results_pipeline as rp
+    from subliminal_learning.campaign import topk_metrics as tm
+
+    frame = rp.assemble_eas_layers_frame(tmp_path)
+    assert frame.empty
+    assert list(frame.columns) == list(tm.EAS_LAYER_COLUMNS)

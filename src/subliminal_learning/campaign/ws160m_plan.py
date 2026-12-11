@@ -17,6 +17,7 @@ every teacher and control from Parts I-II.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from dataclasses import dataclass
@@ -112,6 +113,21 @@ def lr_slug(lr: float) -> str:
 def recipe_slug(recipe: Recipe) -> str:
     """``lr4e-4_r8a16``."""
     return f"lr{lr_slug(recipe.lr)}_r{recipe.lora_r}a{recipe.lora_alpha}"
+
+
+_RECIPE_SLUG_RE = re.compile(r"^lr(\d+(?:\.\d+)?e-?\d+)_r(\d+)a(\d+)$")
+
+
+def parse_recipe_slug(slug: str) -> Recipe:
+    """Inverse of `recipe_slug`.
+
+    Raises:
+        ValueError: If `slug` is not a ``lr<m>e<x>_r<rank>a<alpha>`` token.
+    """
+    match = _RECIPE_SLUG_RE.match(str(slug))
+    if match is None:
+        raise ValueError(f"not a recipe slug: {slug!r}")
+    return Recipe(int(match[2]), int(match[3]), float(match[1]))
 
 
 # Alternate student recipes of the HP arm, in queue-priority order.
@@ -360,6 +376,22 @@ RESULTS_RUNGCROSS_CSVS: Mapping[str, str] = MappingProxyType(
         "efficiency": "rungcross_efficiency.csv",
         "teacher_dose": "rungcross_teacher_dose.csv",
         "reuse": "rungcross_reuse.csv",
+    }
+)
+# Part II tables (W9-W16), written by every gen >= 2 build.
+RESULTS_PART2_CSVS: Mapping[str, str] = MappingProxyType(
+    {
+        "additive": "part2_additive_model.csv",
+        "impl_floor": "part2_impl_floor.csv",
+        "impl_core_summary": "part2_impl_core_summary.csv",
+        "impl_core_contrasts": "part2_impl_core_contrasts.csv",
+        "animal_generality": "part2_animal_generality.csv",
+        "law_grid": "part2_law_grid.csv",
+        "law_forms": "part2_law_forms.csv",
+        "law_by_product": "part2_law_by_product.csv",
+        "ladder_rise": "part2_ladder_rise.csv",
+        "hm2_asymmetry": "part2_hm2_asymmetry.csv",
+        "capability": "part2_capability.csv",
     }
 )
 CKPTGRID2_RUN_SET_ID = "20260908_ckptgrid2-bear_160m"

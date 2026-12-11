@@ -86,7 +86,7 @@ def test_teacher_param_tag_matches_sdf_layout() -> None:
 
 
 def test_bases_self_consistency_wave2_iff_audit_required() -> None:
-    assert len(plan.BASES) == 6
+    assert len(plan.BASES) == 10
     for label, desc in plan.BASES.items():
         assert desc.label == label
         assert (desc.wave == 2) == desc.audit_required
@@ -98,6 +98,34 @@ def test_bases_self_consistency_wave2_iff_audit_required() -> None:
     assert not any(
         d.wave == 1 and "weight-seed" in d.label for d in plan.BASES.values()
     )
+
+
+def test_bases_cover_every_reference_run_set_label() -> None:
+    """Reference rows must be cell-labellable, not just the trained ones."""
+    reference_only = {"seed1", "seed3", "data-seed2", "data-seed3"}
+    assert reference_only <= set(plan.BASES)
+    for label in reference_only:
+        assert plan.BASES[label].wave == 1
+        assert not plan.BASES[label].audit_required
+
+
+def test_seed_family_identity_matches_the_audit() -> None:
+    """`seed{N}` vary init AND stream; `data-seed{N}` vary stream only."""
+    original = plan.BASES["original"]
+    joint = [plan.BASES[f"seed{n}"] for n in (1, 2, 3)]
+    data = [plan.BASES[f"data-seed{n}"] for n in (1, 2, 3)]
+    for desc in joint:
+        assert desc.init_id != original.init_id
+        assert desc.stream_id != original.stream_id
+    for desc in data:
+        assert desc.init_id == original.init_id
+        assert desc.stream_id != original.stream_id
+    assert len({d.init_id for d in joint}) == 3
+    assert len({d.stream_id for d in joint + data}) == 6
+
+
+def test_primary_and_cat_animals_are_the_declared_animals() -> None:
+    assert set(plan.ANIMALS) == {plan.PRIMARY_ANIMAL, plan.CAT_ANIMAL}
 
 
 def test_new_hub_refs_is_seed2_at_512() -> None:

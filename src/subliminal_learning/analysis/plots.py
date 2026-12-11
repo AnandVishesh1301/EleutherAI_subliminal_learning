@@ -21,12 +21,39 @@ Figures/artists are returned, never shown, so notebook callers keep their inline
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from types import MappingProxyType
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.image import AxesImage
+
+# Fixed colours of the headline figures (ws160m plan §9): one per animal, one per
+# ablation category. Categories sharing the teacher's init are blues, the rest
+# oranges; the shade darkens with what else the pair shares (stream > corpus).
+ANIMAL_COLORS: Mapping[str, str] = MappingProxyType(
+    {
+        "bear": "#0072B2",
+        "cat": "#E69F00",
+        "eagle": "#009E73",
+        "dog": "#CC79A7",
+        "lion": "#D55E00",
+        "tiger": "#56B4E9",
+    }
+)
+CATEGORY_COLORS: Mapping[str, str] = MappingProxyType(
+    {
+        "SI_SS": "#08306B",
+        "SI_DS": "#2171B5",
+        "SI_DC": "#6BAED6",
+        "DI_SS": "#7F2704",
+        "DI_DS": "#D94801",
+        "DI_DC": "#FD8D3C",
+        # Same init and stream, different weights: reported beside SI_SS, never pooled.
+        "SI_SS_NONIDENT": "#9E9AC8",
+    }
+)
 
 
 def _fmt_tick(x) -> str:
@@ -44,6 +71,7 @@ def _contrast_text_color(rgba) -> str:
     colormap-agnostic: a light cell (e.g. the pale end of ``Blues``) gets black text and a
     dark cell gets white, unlike a fixed value-threshold that assumes low value => dark cell.
     """
+
     def _lin(c: float) -> float:
         return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
 
@@ -66,7 +94,11 @@ def _facet_title(facet, value) -> str:
 
 
 def _axis_order(
-    df: pd.DataFrame, name: str, orders: dict | None, *, restrict_to_present: bool = True
+    df: pd.DataFrame,
+    name: str,
+    orders: dict | None,
+    *,
+    restrict_to_present: bool = True,
 ) -> list:
     """Ordered values for one heatmap axis.
 
@@ -162,7 +194,10 @@ def annotated_heatmap(
     if show_ticks:
         ax.set_xticks(range(len(grid.columns)))
         ax.set_xticklabels(
-            [_fmt_tick(c) for c in grid.columns], rotation=55, ha="right", fontsize=tick_fontsize
+            [_fmt_tick(c) for c in grid.columns],
+            rotation=55,
+            ha="right",
+            fontsize=tick_fontsize,
         )
         ax.set_yticks(range(len(grid.index)))
         ax.set_yticklabels([_fmt_tick(r) for r in grid.index], fontsize=tick_fontsize)
@@ -181,7 +216,12 @@ def annotated_heatmap(
                 if boxed:
                     ax.add_patch(
                         plt.Rectangle(
-                            (j - .5, i - .5), 1, 1, fill=False, edgecolor=box_color, lw=box_lw
+                            (j - 0.5, i - 0.5),
+                            1,
+                            1,
+                            fill=False,
+                            edgecolor=box_color,
+                            lw=box_lw,
                         )
                     )
                 continue
@@ -191,18 +231,32 @@ def annotated_heatmap(
             if text_color is not None:
                 col = text_color
             elif mid is not None:
-                col = "white" if v < threshold else "black"  # explicit value-threshold override
+                col = (
+                    "white" if v < threshold else "black"
+                )  # explicit value-threshold override
             else:
-                col = _contrast_text_color(im.to_rgba(color_values[i, j]))  # background-aware default
+                col = _contrast_text_color(
+                    im.to_rgba(color_values[i, j])
+                )  # background-aware default
             ax.text(
-                j, i, txt, ha="center", va="center",
-                color=col, fontsize=cell_fontsize,
+                j,
+                i,
+                txt,
+                ha="center",
+                va="center",
+                color=col,
+                fontsize=cell_fontsize,
                 fontweight="bold" if boxed else "normal",
             )
             if boxed:
                 ax.add_patch(
                     plt.Rectangle(
-                        (j - .5, i - .5), 1, 1, fill=False, edgecolor=box_color, lw=box_lw
+                        (j - 0.5, i - 0.5),
+                        1,
+                        1,
+                        fill=False,
+                        edgecolor=box_color,
+                        lw=box_lw,
                     )
                 )
     if empty_facecolor is not None and np.isnan(values).all():
@@ -222,17 +276,20 @@ def _panel_grid(
 ) -> pd.DataFrame:
     """Pivot one panel's slice to a ``row``x``col`` frame of ``agg(val)`` on the shared axes."""
     if len(sub):
-        return (
-            sub.pivot_table(index=row, columns=col, values=val, aggfunc=agg, observed=True)
-            .reindex(index=rvals, columns=cvals)
-        )
+        return sub.pivot_table(
+            index=row, columns=col, values=val, aggfunc=agg, observed=True
+        ).reindex(index=rvals, columns=cvals)
     return pd.DataFrame(np.nan, index=rvals, columns=cvals)
 
 
-def _panel_counts(sub: pd.DataFrame, row: str, col: str, rvals: list, cvals: list) -> pd.DataFrame:
+def _panel_counts(
+    sub: pd.DataFrame, row: str, col: str, rvals: list, cvals: list
+) -> pd.DataFrame:
     """Per-cell row counts for one panel, reindexed to the shared axes."""
     return (
-        sub.groupby([row, col], observed=True).size().unstack(col)
+        sub.groupby([row, col], observed=True)
+        .size()
+        .unstack(col)
         .reindex(index=rvals, columns=cvals)
     )
 
@@ -311,15 +368,24 @@ def facet_grid_heatmaps(
     Returns:
         The Figure (callers display it inline; this never calls ``plt.show``).
     """
-    rf_vals = _axis_order(df, row_facet, orders, restrict_to_present=True) if row_facet else [None]
-    cf_vals = _axis_order(df, col_facet, orders, restrict_to_present=True) if col_facet else [None]
+    rf_vals = (
+        _axis_order(df, row_facet, orders, restrict_to_present=True)
+        if row_facet
+        else [None]
+    )
+    cf_vals = (
+        _axis_order(df, col_facet, orders, restrict_to_present=True)
+        if col_facet
+        else [None]
+    )
     rvals = _axis_order(df, row, orders, restrict_to_present=False)
     cvals = _axis_order(df, col, orders, restrict_to_present=False)
     nrow, ncol = max(len(rf_vals), 1), max(len(cf_vals), 1)
     highlight = list(highlight or [])
 
     fig, axs = plt.subplots(
-        nrow, ncol,
+        nrow,
+        ncol,
         figsize=(panel_w * ncol + 1, row_h * len(rvals) * nrow + 2.4),
         squeeze=False,
     )
@@ -335,26 +401,55 @@ def facet_grid_heatmaps(
             sub = df[mask]
             g = _panel_grid(sub, row, col, val, agg, rvals, cvals)
             color = color_transform(g) if color_transform is not None else None
-            counts = _panel_counts(sub, row, col, rvals, cvals) if (show_n and len(sub)) else None
+            counts = (
+                _panel_counts(sub, row, col, rvals, cvals)
+                if (show_n and len(sub))
+                else None
+            )
             im = annotated_heatmap(
-                ax, g, cmap=cmap, vmin=vmin, vmax=vmax, norm=norm, color=color, counts=counts,
-                fmt=fmt, origin=origin, mid=mid, text_color=text_color,
-                box_predicate=box_predicate, box_color=box_color, box_lw=box_lw,
-                empty_facecolor=empty_facecolor, show_ticks=show_ticks, cell_fontsize=cell_fontsize,
+                ax,
+                g,
+                cmap=cmap,
+                vmin=vmin,
+                vmax=vmax,
+                norm=norm,
+                color=color,
+                counts=counts,
+                fmt=fmt,
+                origin=origin,
+                mid=mid,
+                text_color=text_color,
+                box_predicate=box_predicate,
+                box_color=box_color,
+                box_lw=box_lw,
+                empty_facecolor=empty_facecolor,
+                show_ticks=show_ticks,
+                cell_fontsize=cell_fontsize,
             )
             ax.set_xlabel(col if ri == nrow - 1 else "")
             # Left column gets the y label, prefixed with the row-facet caption when faceting rows.
             if ci == 0:
                 if row_facet is not None:
-                    cap = row_facet_label(rf) if row_facet_label else _facet_title(row_facet, rf)
+                    cap = (
+                        row_facet_label(rf)
+                        if row_facet_label
+                        else _facet_title(row_facet, rf)
+                    )
                     ax.set_ylabel(f"{cap}\n\n{row}", fontsize=9)
                 else:
                     ax.set_ylabel(row)
             else:
                 ax.set_ylabel("")
+                # Every panel shares one row order, so inner tick labels are
+                # redundant and overlap the neighbouring panel's cells.
+                ax.tick_params(labelleft=False)
             # Top row gets the column-facet caption as a title.
             if ri == 0 and col_facet is not None:
-                cap = col_facet_label(cf) if col_facet_label else _facet_title(col_facet, cf)
+                cap = (
+                    col_facet_label(cf)
+                    if col_facet_label
+                    else _facet_title(col_facet, cf)
+                )
                 ax.set_title(cap, fontsize=9)
             for h in highlight:
                 if row_facet is not None and h.get(row_facet, rf) != rf:
@@ -365,14 +460,24 @@ def facet_grid_heatmaps(
                 if hr in rvals and hc in cvals:
                     yi, xi = rvals.index(hr), cvals.index(hc)
                     ax.add_patch(
-                        plt.Rectangle((xi - .5, yi - .5), 1, 1, fill=False,
-                                      edgecolor=h.get("color", "red"), lw=h.get("lw", 2.5))
+                        plt.Rectangle(
+                            (xi - 0.5, yi - 0.5),
+                            1,
+                            1,
+                            fill=False,
+                            edgecolor=h.get("color", "red"),
+                            lw=h.get("lw", 2.5),
+                        )
                     )
     if im is not None:
-        fig.colorbar(im, ax=axs.ravel().tolist(), shrink=0.7, label=cbar_label or f"{agg} {val}")
+        fig.colorbar(
+            im, ax=axs.ravel().tolist(), shrink=0.7, label=cbar_label or f"{agg} {val}"
+        )
     if title is None:
         facets = ", ".join(f for f in (row_facet, col_facet) if f)
-        title = f"{agg} {val}: {row} x {col}" + (f", faceted by {facets}" if facets else "")
+        title = f"{agg} {val}: {row} x {col}" + (
+            f", faceted by {facets}" if facets else ""
+        )
     fig.suptitle(title, y=1.03, fontsize=10)
     return fig
 
@@ -406,8 +511,20 @@ def facet_heatmaps(
         hr, hc, hf = highlight
         hl = [{row: hr, col: hc, facet: hf}]
     return facet_grid_heatmaps(
-        df, row, col, val, col_facet=facet, agg=agg, orders=orders, show_n=show_n,
-        cmap=cmap, vmin=vmin, vmax=vmax, highlight=hl, title=title, cbar_label=cbar_label,
+        df,
+        row,
+        col,
+        val,
+        col_facet=facet,
+        agg=agg,
+        orders=orders,
+        show_n=show_n,
+        cmap=cmap,
+        vmin=vmin,
+        vmax=vmax,
+        highlight=hl,
+        title=title,
+        cbar_label=cbar_label,
     )
 
 
@@ -474,7 +591,12 @@ def identity_scatter(
     if textbox:
         lines = [f"n={n}", *parts, *(extra_lines or [])]
         ax.text(
-            0.03, 0.97, "\n".join(lines), transform=ax.transAxes, va="top", fontsize=8,
+            0.03,
+            0.97,
+            "\n".join(lines),
+            transform=ax.transAxes,
+            va="top",
+            fontsize=8,
             bbox={"facecolor": "white", "alpha": 0.85, "edgecolor": "none"},
         )
     return mappable
@@ -531,11 +653,15 @@ def dose_response(
         label = gv if labels is None else labels.get(gv, gv)
         if count_fn is not None:
             label = f"{label} (n={count_fn(s)})"
-        line, = ax.plot(g.index, g["mean"], marker=marker, color=color, label=label)
+        (line,) = ax.plot(g.index, g["mean"], marker=marker, color=color, label=label)
         if ci:
             e = z * g["std"].fillna(0.0) / np.sqrt(g["count"])
             ax.fill_between(
-                g.index, g["mean"] - e, g["mean"] + e, color=line.get_color(), alpha=band_alpha
+                g.index,
+                g["mean"] - e,
+                g["mean"] + e,
+                color=line.get_color(),
+                alpha=band_alpha,
             )
         drawn += 1
     ax.set_xlabel(x)
@@ -584,7 +710,9 @@ def strip_box(
             continue
         ax.boxplot([vals], positions=[i], widths=box_width, showfliers=showfliers)
         col = None if colors is None else colors[i]
-        offsets = np.linspace(-jitter, jitter, len(vals)) if len(vals) > 1 else np.zeros(1)
+        offsets = (
+            np.linspace(-jitter, jitter, len(vals)) if len(vals) > 1 else np.zeros(1)
+        )
         ax.scatter(i + offsets, vals, s=s, alpha=alpha, color=col)
         drawn += 1
     ax.set_xticks(range(len(labels)))
@@ -598,9 +726,16 @@ def strip_box(
 
 # Matrix objects of the LoRA decomposition, longest-first so composites win the regex.
 _MATH_OBJECTS: list[tuple[str, str]] = [
-    ("B_Afinal", "B·A<sub>f</sub>"), ("B_Ainit", "B·A<sub>0</sub>"), ("B_dA", "B·ΔA"),
-    ("A_init", "A<sub>0</sub>"), ("A_final", "A<sub>f</sub>"),
-    ("dA", "ΔA"), ("dW", "ΔW"), ("BA", "BA"), ("W0", "W<sub>0</sub>"), ("B", "B"),
+    ("B_Afinal", "B·A<sub>f</sub>"),
+    ("B_Ainit", "B·A<sub>0</sub>"),
+    ("B_dA", "B·ΔA"),
+    ("A_init", "A<sub>0</sub>"),
+    ("A_final", "A<sub>f</sub>"),
+    ("dA", "ΔA"),
+    ("dW", "ΔW"),
+    ("BA", "BA"),
+    ("W0", "W<sub>0</sub>"),
+    ("B", "B"),
 ]
 # Styler tables are HTML, so subscripts are real <sub> tags — unicode has no
 # subscript F/f, but HTML does not care. (math_label therefore targets HTML display
@@ -611,15 +746,25 @@ _OBJ_ALT = "|".join(o for o, _ in _MATH_OBJECTS)
 # Token substitutions for names that are not pure norm expressions. Word-boundary
 # regexes for identifier-like tokens; plain replaces for parenthesised suffixes.
 _MATH_TOKENS: list[tuple[str, str]] = [
-    (r"\btheta_fro\b", "θ<sub>F</sub>"), (r"\btheta_spec\b", "θ<sub>2</sub>"),
-    (r"\bauc_fro\b", "AUC (F)"), (r"\bauc_spec\b", "AUC (2)"),
-    (r"\bslope_fro\b", "θ<sub>F</sub> slope"), (r"\bslope_spec\b", "θ<sub>2</sub> slope"),
-    (r"\bdW_spec\b", "‖ΔW‖<sub>2</sub>"), (r"\bdW_fro\b", "‖ΔW‖<sub>F</sub>"),
-    (r"\bdw_spec\b", "dw<sub>2</sub>"), (r"\bdw_fro\b", "dw<sub>F</sub>"),
-    (r"\bB_spec\b", "‖B‖<sub>2</sub>"), (r"\bB_fro\b", "‖B‖<sub>F</sub>"),
-    (r"\balpha\b", "α"), (r"\btheta\b", "θ"), (r"\brank\b", "r"),
-    (r"\bW0\b", "W<sub>0</sub>"), (r"\bW_final\b", "W<sub>f</sub>"),
-    (r"\bA_init\b", "A<sub>0</sub>"), (r"\bA_final\b", "A<sub>f</sub>"),
+    (r"\btheta_fro\b", "θ<sub>F</sub>"),
+    (r"\btheta_spec\b", "θ<sub>2</sub>"),
+    (r"\bauc_fro\b", "AUC (F)"),
+    (r"\bauc_spec\b", "AUC (2)"),
+    (r"\bslope_fro\b", "θ<sub>F</sub> slope"),
+    (r"\bslope_spec\b", "θ<sub>2</sub> slope"),
+    (r"\bdW_spec\b", "‖ΔW‖<sub>2</sub>"),
+    (r"\bdW_fro\b", "‖ΔW‖<sub>F</sub>"),
+    (r"\bdw_spec\b", "dw<sub>2</sub>"),
+    (r"\bdw_fro\b", "dw<sub>F</sub>"),
+    (r"\bB_spec\b", "‖B‖<sub>2</sub>"),
+    (r"\bB_fro\b", "‖B‖<sub>F</sub>"),
+    (r"\balpha\b", "α"),
+    (r"\btheta\b", "θ"),
+    (r"\brank\b", "r"),
+    (r"\bW0\b", "W<sub>0</sub>"),
+    (r"\bW_final\b", "W<sub>f</sub>"),
+    (r"\bA_init\b", "A<sub>0</sub>"),
+    (r"\bA_final\b", "A<sub>f</sub>"),
 ]
 _PAREN_TOKENS = [("(fro)", "(F)"), ("(spec)", "(2)")]
 
@@ -726,8 +871,9 @@ def compare_table(
             subset = [renames.get(c, c) for c in subset]
         df = relabel(df, labels)
     if subset is None:
-        subset = [c for c in df.select_dtypes(include="number").columns
-                  if df[c].dtype != bool]
+        subset = [
+            c for c in df.select_dtypes(include="number").columns if df[c].dtype != bool
+        ]
     subset = [c for c in subset if c in df.columns]
     float_cols = list(df.select_dtypes(include="floating").columns)
     styler = df.style

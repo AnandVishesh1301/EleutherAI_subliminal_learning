@@ -29,6 +29,7 @@ configs/paths/paths_ws160m.yaml
 configs/paths/paths_sdfpos.yaml
 configs/paths/paths_sdfpos2.yaml
 configs/paths/paths_xfam2.yaml
+configs/paths/paths_tmplopd.yaml
 # tars-local sweep (absolute /data/jiang paths; A40 file is the committed sibling)
 configs/experiment/offpolicy_optparam_sweep.tars.yaml
 
@@ -54,11 +55,11 @@ backup_exp.md
 # updatable. Only *new* files under these paths are held back.
 # Add a genuinely shareable new doc with an explicit `git add -f <path>`.
 # ---------------------------------------------------------------------------
-.claude/
-docs/
-papers/
-figures/
-notebooks/exports/
+#.claude/
+#docs/
+#papers/
+#figures/
+#notebooks/exports/
 
 # Notebook scratch
 .ipynb_checkpoints/

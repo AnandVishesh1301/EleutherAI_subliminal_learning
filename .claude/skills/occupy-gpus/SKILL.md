@@ -3,8 +3,8 @@ name: occupy-gpus
 description: >-
   Reclaim Angela-only GPUs on the shared node goncalo-temp-1 (a40-cluster-2)
   by launching tools/occupy_gpus.py over SSH from soar — never on vishesh-held
-  or mixed GPUs, and never on any other node (soar-subliminal-0/2/3 are
-  vishesh-only). Runs end to end, no permission ask. Default: launch, wait
+  or mixed GPUs, and never on any other node (soar-subliminal-0/2/3 and
+  secret-ord-0 are vishesh-only). Runs end to end, no permission ask. Default: launch, wait
   for Angela yield, then release reclaim placeholders (clean slate).
 when_to_use: >-
   Invoke autonomously (no literal /occupy-gpus required) whenever the
@@ -35,8 +35,9 @@ intent, so an autonomous run stays auditable.
 
 The target is **only** `goncalo-temp-1` (aliases `a40-cluster-2`, `goncalo`).
 
-- soar-subliminal-0 (`a40-cluster-1` / `soar`), soar-subliminal-2 (`a40-cluster-3`) and soar-subliminal-3 (`a40-cluster-4`) are vishesh-only. **Refuse and stop** on them: no launch, no dry-run placeholder. Foreign VRAM there is noise (`.claude/rules/cluster-fleet.md` R1).
+- soar-subliminal-0 (`a40-cluster-1` / `soar`), soar-subliminal-2 (`a40-cluster-3`), soar-subliminal-3 (`a40-cluster-4`) and secret-ord-0 (`a40-cluster-5`) are vishesh-only. **Refuse and stop** on them: no launch, no dry-run placeholder. Foreign VRAM there is noise (`.claude/rules/cluster-fleet.md` R1).
 - If the invoke line names no node, the target is goncalo-temp-1; say so in the report.
+- Holding GPUs on a vishesh node once they have been empty for 15 min is a different tool: `scripts.gpu_hold` (passive, never pushes anyone off; `.claude/rules/cluster-fleet.md` R1).
 
 ## Intent
 
@@ -84,7 +85,7 @@ Occupy GPUs:
 # Angela GPU worker count (process cmdlines only; excludes the persistent jobq
 # dispatcher itself — its own `--workers N` flag self-matches "worker" and is not
 # a live job, see "Clear-detection false positives" under step 5):
-"${R[@]}" 'ps -u angela2 -o args= | grep -E "python.*(worker|sweep|distill|train)" | grep -vc "scripts\.jobq work" || true'
+"${R[@]}" 'ps -u angela2 -o args= | grep -E "python.*(worker|sweep|distill|train)" | grep -vc "jobq work" || true'
 ```
 
 ```bash
@@ -102,6 +103,19 @@ uv run --frozen python -c "import json,pathlib;q=pathlib.Path('/mnt/ssd-3/soar-s
 - Zombies must be skipped: goncalo keeps hundreds of `[python] <defunct>` whose `environ` is unreadable.
 - The scan was verified on 2026-09-13: on soar, set A equalled the running-claims GPUs.
 - If either command errors, **stop**. Never treat an unknown vishesh set as empty.
+- **B can contain stale claims (2026-10-10):** it returned GPUs 0–7 while A was empty. All 15
+  claims were in `_archived_ws160m-dosehp-controls_20260916T104011Z`, ~24 days old, owner PID
+  623119 not alive on goncalo. Cross-check A and owner-PID liveness before treating a B card as held.
+- **G flags every card when Angela is running (2026-10-10):** Angela's contexts are PID-invisible
+  too, so G returned all 8 cards. What separated them: contexts above 100 MiB (31) equalled Angela's
+  31 `uv run … runner.py|strip_earlystop_worker.py` wrappers, and the only other contexts were
+  two permanent 28 MiB stubs per card, so no Goncalo rank was present. Compare counts before
+  letting G veto targets; contexts beyond Angela's job count belong to another tenant (Goncalo
+  rule in the table above), so do not target on that basis alone.
+- **Per-card attribution of Angela's jobs is not possible from here:** her PIDs are unmapped and
+  `/proc/<angela2 pid>/environ` is not readable by this login (checked 2026-10-10). The worker
+  count only covers user `angela2`; other users' processes (e.g. `gpaulo`, live on 2026-10-10)
+  are not counted, and their VRAM looks the same as hers.
 
 ### 2–3. Targets
 
@@ -135,7 +149,7 @@ FLOOR_MIB=$(( (MEM_GB + 1) * 1024 ))  # placeholder-only floor (~8.95 GB measure
 stable=0
 SECONDS=0
 while true; do
-  n=$("${R[@]}" 'ps -u angela2 -o args= | grep -E "python.*(worker|sweep|distill|train)" | grep -vc "scripts\.jobq work" || true')
+  n=$("${R[@]}" 'ps -u angela2 -o args= | grep -E "python.*(worker|sweep|distill|train)" | grep -vc "jobq work" || true')
   if [ "$n" = 0 ]; then echo "CLEARED via process-count after ${SECONDS}s"; break; fi
   maxmem=$("${R[@]}" "nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits -i $TARGETS" | sort -n | tail -1)
   if [ "$maxmem" -le "$FLOOR_MIB" ]; then
@@ -154,6 +168,12 @@ while true; do
 done
 ```
 
+A memory-floor clear is only a yield if every target still holds its placeholder
+(`tools/occupy_gpus.py` workers are per card; one that cannot allocate prints
+`[gpu N] OOM allocating` to the tmux pane and exits while the session stays up). Check that each
+target's `memory.used` is ≥ `--mem-gb` (8,986 MiB on all 8 cards on 2026-10-10) before reporting
+a yield.
+
 On timeout, leave the placeholders running and report it, including the printed diagnostics
 above (matched process lines + per-GPU memory). Do not kill anything else.
 
@@ -170,10 +190,17 @@ dispatcher was up, including the step 2–3 "nothing to reclaim" gate on an othe
 `lower_with_under` (`train_student.py`, `sweep_offxsize.py`, `distill_student_gkd.py`, …); `_`
 is a regex word character, so `\btrain\b` does **not** match `train_student` and would mask a
 real, running job as cleared (verified: matched 0 of 5 realistic real-job command lines).
-Excluding the dispatcher's own invocation string (`grep -vc "scripts\.jobq work"`) is safe
+Excluding the dispatcher's own invocation string (`grep -vc "jobq work"`) is safe
 instead, because real jobs run as `bash -c "<job.cmd>"`
-(`src/subliminal_learning/jobqueue/worker.py:389`), never as `scripts.jobq work` — that exact
+(`src/subliminal_learning/jobqueue/worker.py:389`), never as `jobq work` — that exact
 string cannot appear in a real job's command line.
+
+**Update 2026-10-10:** the dispatcher now runs as `uv run jobq work --workers 40` with python
+child `…/.venv/bin/jobq work --workers 40` (the console script, not `scripts.jobq work`). The
+old `scripts\.jobq work` exclusion missed it, so the process count stayed at 1 and the wait
+cleared only via the GPU-memory floor. The exclusion is now `jobq work`; checked on the live
+node (old → 1, new → 0) and against sample real-job lines (`runner.py`,
+`strip_earlystop_worker.py`, `uv run python …` all still counted).
 
 The GPU-memory floor check above is defense in depth for a *different* future false positive
 of the same shape (some other persistent angela2 process whose argv happens to match): a
@@ -222,4 +249,6 @@ Release promptly after clear: Angela does not resume while occupy is burning, an
   also matched the persistent `jobq` dispatcher's own `--workers 40` flag (2 PIDs: `uv`
   wrapper + python child, unrelated to any job) — see "Clear-detection false positives"
   under step 5 for the fix applied here.
+- 2026-10-10: all 8 cards targeted, 63 → 1 matched lines; cleared in **204 s** via the memory
+  floor (8,986 MiB per card). Released 02:18:53Z; cards back to ~67 MiB, 0 job contexts.
 - Timestamps are in `docs/DUAL_NODE_GONCALO.md`. Layout and SSH are there too; the fleet table is in `docs/CLUSTER_NODES.md`.

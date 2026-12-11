@@ -58,6 +58,12 @@ def test_per_arm_counts_match_the_table() -> None:
         ("data-seed1", "seed2", Cell.DI_DS, False),
         ("seed2", "data-seed1", Cell.DI_DS, False),
         ("original", "seed2", Cell.DI_DS, False),
+        ("seed1", "original", Cell.DI_DS, False),
+        ("seed1", "seed3", Cell.DI_DS, False),
+        ("data-seed1", "seed1", Cell.DI_DS, False),
+        ("data-seed2", "original", Cell.SI_DS, False),
+        ("data-seed2", "data-seed3", Cell.SI_DS, False),
+        ("data-seed3", "data-seed3", Cell.SI_SS, False),
         ("original", "weight-seed1", Cell.DI_SS, True),
         ("weight-seed1", "original", Cell.DI_SS, True),
         ("weight-seed1", "weight-seed1", Cell.SI_SS, True),
@@ -81,7 +87,7 @@ def test_cell_of_raises_on_unaudited_wave2_and_unknown() -> None:
     with pytest.raises(ValueError, match="audit"):
         cell_of("original", "weight-seed1")
     with pytest.raises(ValueError, match="unknown"):
-        cell_of("seed1", "original")
+        cell_of("seed99", "original")
 
 
 @pytest.mark.parametrize("rung", [0, -1])

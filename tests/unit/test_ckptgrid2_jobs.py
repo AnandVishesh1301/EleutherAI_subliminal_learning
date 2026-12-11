@@ -291,6 +291,55 @@ def test_eval_jobs_do_not_pass_gseeds_or_force() -> None:
         assert EVAL_MODULE in job.cmd
 
 
+def test_control_eval_jobs_are_controls_only_treatment_evals_are_not() -> None:
+    """The eval side partitions like the train side, so two jobs never
+    contend for the same leaf's ``.claim``. Treatment docs stay unflagged:
+    their deduped control is the only eval coverage a staged control gets.
+    """
+    control_train = cgen.control_train_configs()
+    control_verify = cgen.student_verify_configs(control_train)
+    control_evals = jobs.student_eval_jobs(
+        control_verify, control_train, queue_tag="t1"
+    )
+    assert control_evals
+    for job in control_evals:
+        assert "--controls-only" in job.cmd
+        assert "--no-control" not in job.cmd
+
+    treat_train = cgen.student_train_configs()
+    treat_verify = cgen.student_verify_configs(treat_train)
+    treat_evals = jobs.student_eval_jobs(treat_verify, treat_train, queue_tag="t1")
+    assert treat_evals
+    for job in treat_evals:
+        assert "--controls-only" not in job.cmd
+        assert "--no-control" not in job.cmd
+
+
+def _doc_scopes(configs: dict) -> set[tuple[str, str, str]]:
+    """``(animal, student_label, gkd_tag)`` a train doc's cells live at."""
+    return {
+        (animal, student, jobs._gkd_tag_from_doc(doc))
+        for doc in configs.values()
+        for animal in doc["animals"]
+        for student, _teacher in (
+            (str(row[0]), str(row[1])) for row in doc["teacher_student_base_pairs"]
+        )
+    }
+
+
+def test_controls_only_loses_no_treatment_eval_coverage() -> None:
+    """Every treatment a control doc drops is named by a treatment doc.
+
+    `--controls-only` on control eval jobs is only safe because the
+    control YAMLs enumerate the same ``(animal, student, gkd_tag)`` cells
+    their sibling HP / rect512 YAMLs already own.
+    """
+    dropped = _doc_scopes(cgen.control_train_configs())
+    covered = _doc_scopes(cgen.student_train_configs())
+    assert dropped
+    assert dropped <= covered
+
+
 def test_backfill_eval_jobs_never_pass_force() -> None:
     built = jobs.backfill_eval_jobs(cgen.backfill_verify_configs())
     assert built

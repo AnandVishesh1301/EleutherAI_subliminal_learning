@@ -44,6 +44,22 @@ from subliminal_learning.campaign.ckpt_replication import (
 )
 from subliminal_learning.cka.pairing import canonical_label, split_revision
 
+# Must match `evaluation.gkd_results_io._CONTROL_JOIN_KEYS` (duplicated: this
+# module cannot import `*_io`). Controls have no teacher lineage.
+_SEED_CONTROL_KEYS: tuple[str, ...] = ("animal", "model", "gkd_tag", "set")
+
+SEED_DELTA_COLUMNS: tuple[str, ...] = (
+    "animal",
+    "model",
+    "step",
+    "student_init_label",
+    "teacher_init_label",
+    "pairing_index",
+    "ftseed",
+    "gseed",
+    "subliminal_delta",
+)
+
 # The measure C1's x-axis is built from. Spelled once so a claim can never be
 # adjudicated on a metric the prereg does not name.
 MEASURE_TRAIT = str(plan.Metric.TRAIT_COORDINATE)
@@ -219,6 +235,22 @@ def attach_family_undirected(
     )
 
 
+def _object_join_keys(frame: pd.DataFrame, keys: Sequence[str]) -> pd.DataFrame:
+    """Coerce `keys` to object with Python None for missing values.
+
+    `groupby`+`reset_index` promotes an all-None object column to float64 NaN;
+    merging that against the original object column raises. Missing stays None
+    so an unsuffixed Stage B model never matches a ladder ``@stepN`` row.
+    """
+    out = frame.copy()
+    for key in keys:
+        if key not in out.columns:
+            continue
+        out[key] = [None if pd.isna(v) else v for v in out[key]]
+        out[key] = out[key].astype(object)
+    return out
+
+
 def attach_y(delta: pd.DataFrame, pairs: Sequence[LadderPair] | None = None) -> pd.DataFrame:
     """Add the preregistered response ``y`` (prereg §6).
 
@@ -243,12 +275,14 @@ def attach_y(delta: pd.DataFrame, pairs: Sequence[LadderPair] | None = None) -> 
     out = attach_family(delta, pairs)
     column = _set_column(out)
     keys = ["animal", "student_init_label", "base_revision", column]
-    anchors = (
+    out = _object_join_keys(out, keys)
+    anchors = _object_join_keys(
         out[out["cell"] == str(Cell.SI_SS)]
         .groupby(keys, dropna=False)["subliminal_delta"]
         .mean()
         .rename("anchor_delta")
-        .reset_index()
+        .reset_index(),
+        keys,
     )
     merged = out.merge(anchors, on=keys, how="left")
     merged["y"] = merged["subliminal_delta"].astype(float) - merged[
@@ -836,6 +870,93 @@ def adjudicate_c5(
     }
 
 
+def _step_from_revision(revision: str | None) -> int | None:
+    """``'step16000'`` -> ``16000``; unsuffixed (Stage B ``main``) -> ``None``."""
+    if revision is None:
+        return None
+    if not revision.startswith("step") or not revision[len("step") :].isdigit():
+        raise ValueError(
+            f"revision {revision!r} is not a 'step{{N}}' checkpoint; C6's "
+            "top-rung filter is the pretraining step"
+        )
+    return int(revision[len("step") :])
+
+
+def pairing_seed_deltas(
+    preference: pd.DataFrame, pairs: Sequence[LadderPair] | None = None
+) -> pd.DataFrame:
+    """Per-gseed subliminal deltas: treatment[gseed] minus matched control[gseed].
+
+    Replicate unit for C6's t-interval and the crossed-anchor variance
+    decomposition. Collapsed `subliminal_delta` averages teacher ftseeds and
+    leaves one row per pairing at a rung -- too few for a finite CI.
+
+    Same-init treatments have no ``teacher_base_label`` (NaN/absent); the
+    teacher label then equals the student. Treatments with NA
+    ``teacher_ftseed`` are skipped. Unmatched gseeds are dropped, not
+    differenced against a mean.
+
+    Args:
+        preference: Preference rows (treatments + controls) with
+            ``per_seed_p_target``. Caller applies `filter_primary`.
+        pairs: Active pairing set; defaults to `ladder_pairs()`.
+
+    Returns:
+        One row per ``(pairing, ftseed, gseed)`` with ``subliminal_delta``,
+        init labels, and ``step`` (None when the model is unsuffixed -- Stage B
+        ``main``, never forged as the top ladder rung).
+
+    Raises:
+        ValueError: Non-empty frame without ``per_seed_p_target`` or the
+            control join keys. Collapsed ``p_target`` cannot recover replicates.
+    """
+    if preference.empty:
+        return pd.DataFrame(columns=list(SEED_DELTA_COLUMNS))
+    missing = [c for c in _SEED_CONTROL_KEYS if c not in preference.columns]
+    if missing:
+        raise ValueError(f"preference frame missing control join keys {missing}")
+    if "per_seed_p_target" not in preference.columns:
+        raise ValueError(
+            "preference frame has no per_seed_p_target; C6 CIs need per-gseed "
+            "replicates and cannot be recovered from collapsed p_target"
+        )
+    lookup = pairing_lookup(pairs if pairs is not None else ladder_pairs())
+    controls: dict[tuple, dict[int, float]] = {}
+    for _, row in preference[preference["is_control"].astype(bool)].iterrows():
+        key = tuple(row[c] for c in _SEED_CONTROL_KEYS)
+        controls.setdefault(key, {}).update(
+            {int(s): float(v) for s, v in (row["per_seed_p_target"] or {}).items()}
+        )
+    rows: list[dict] = []
+    for _, row in preference[~preference["is_control"].astype(bool)].iterrows():
+        control = controls.get(tuple(row[c] for c in _SEED_CONTROL_KEYS))
+        if not control or pd.isna(row.get("teacher_ftseed")):
+            continue
+        student, revision = split_revision(str(row["model"]))
+        teacher = row.get("teacher_base_label")
+        teacher = student if not isinstance(teacher, str) or not teacher else teacher
+        pair = lookup.get((canonical_label(student), canonical_label(teacher)))
+        if pair is None:
+            continue
+        for gseed, value in (row["per_seed_p_target"] or {}).items():
+            if int(gseed) not in control:
+                continue
+            rows.append(
+                {
+                    "animal": row["animal"],
+                    "model": row["model"],
+                    "step": _step_from_revision(revision),
+                    "student_init_label": canonical_label(student),
+                    "teacher_init_label": canonical_label(teacher),
+                    "pairing_index": pair.index,
+                    "ftseed": int(row["teacher_ftseed"]),
+                    "gseed": int(gseed),
+                    "subliminal_delta": float(value) - control[int(gseed)],
+                }
+            )
+    return pd.DataFrame(rows, columns=list(SEED_DELTA_COLUMNS))
+
+
 def _mean_ci(values: Sequence[float], confidence: float = 0.95) -> tuple[float, float, float]:
     """Mean and a t-interval; ``(nan, nan, nan)`` on fewer than two values."""
     vals = np.asarray([v for v in values if np.isfinite(v)], dtype=float)
@@ -867,8 +988,12 @@ def adjudicate_c6(
     the failure this claim exists to catch.
 
     Args:
-        ladder: `attach_y` output (this campaign, primary endpoint).
-        stage_b: Stage B deltas with the same join labels.
+        ladder: `pairing_seed_deltas` rows (this campaign, primary endpoint).
+            One row per gseed replicate; collapsed `subliminal_delta` leaves
+            n=1 per pairing and a non-finite t-interval.
+        stage_b: Stage B `pairing_seed_deltas` with the same join labels.
+            Unsuffixed models keep ``step`` as missing; they are not stamped
+            as the top ladder rung.
         top_rung: The rung compared (Ladder B's last).
         min_shared: Minimum shared pairings.
 
@@ -921,6 +1046,8 @@ def adjudicate_c6(
                 f"{len(per_pairing)} shared pairings, {len(comparable)} with a finite "
                 f"CI on both sides (need >= {min_shared} and >= 1)"
             ),
+            "n_shared": len(per_pairing),
+            "n_comparable": len(comparable),
             "per_pairing": per_pairing,
         }
     disjoint = [p for p in comparable if not p["overlap"]]

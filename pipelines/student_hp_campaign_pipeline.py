@@ -458,12 +458,22 @@ def _submit_b(cfg: driver_io.CampaignDriverConfig, state: dict) -> None:
 
 
 def _finalize(cfg: driver_io.CampaignDriverConfig, state: dict) -> None:
+    """Gate every Stage B/C artifact on disk, then write the CAMPAIGN_DONE marker.
+
+    Controls are deduped across train YAMLs, so a control can be enumerated by a
+    bench-enabled (headline) verify YAML, a bench-free (extension) one, or both.
+    lm-eval is therefore demanded per control, only from the ones some
+    bench-enabled verify YAML actually evaluates — a control reachable solely
+    from bench-free YAMLs can never acquire benchmarks, and requiring them there
+    would halt the campaign on an artifact no job is able to produce.
+    """
     spec = _spec(cfg)
     tr = state["transitions"]["submit_b"]
     verify_by_train = {
         fname.replace("gkd_b_verify_", "gkd_b_", 1): fname
         for fname in tr.get("verify_yamls", [])
     }
+    bench_control_dirs: set = set()
     for fname in tr["train_yamls"] + tr.get("stage_c", []):
         doc = yaml.safe_load((cfg.generated_dir / fname).read_text())
         leaves = expected.treatment_leaf_dirs(doc, cfg.output_root, spec=spec)
@@ -493,25 +503,17 @@ def _finalize(cfg: driver_io.CampaignDriverConfig, state: dict) -> None:
                 "and re-run the driver (preference+FC+capability triad required)."
             ),
         )
+        if require_bench and fname.startswith("gkd_b_"):
+            bench_control_dirs.update(
+                leaf.parent
+                for leaf in expected.control_leaf_dirs(doc, cfg.output_root, spec=spec)
+            )
     control_docs = [
         yaml.safe_load((cfg.generated_dir / f).read_text())
         for f in tr["train_yamls"]
         if f.startswith("gkd_b_same_init_")
     ]
     controls: dict = {}
-    control_require_bench = False
-    for f in tr["train_yamls"]:
-        if not f.startswith("gkd_b_same_init_"):
-            continue
-        verify_fname = verify_by_train.get(
-            f, f.replace("gkd_b_", "gkd_b_verify_", 1)
-        )
-        verify_path = cfg.generated_dir / verify_fname
-        if verify_path.is_file() and _verify_doc_requires_benchmarks(
-            yaml.safe_load(verify_path.read_text())
-        ):
-            control_require_bench = True
-            break
     for doc in control_docs:
         for leaf in expected.control_leaf_dirs(doc, cfg.output_root, spec=spec):
             controls.setdefault(leaf)
@@ -520,13 +522,23 @@ def _finalize(cfg: driver_io.CampaignDriverConfig, state: dict) -> None:
         list(controls),
         "Requeue the same_init factorial jobs, then re-advance.",
     )
+    control_dirs = sorted({leaf.parent for leaf in controls})
     _require_verify_complete(
         "Stage B controls",
-        sorted({leaf.parent for leaf in controls}),
-        require_benchmarks=control_require_bench,
+        control_dirs,
+        require_benchmarks=False,
         remediation=(
             f"Requeue {spec.q_b_evals} and re-run the driver "
             "(preference+FC+capability triad required)."
+        ),
+    )
+    _require_verify_complete(
+        "Stage B controls (lm-eval)",
+        [d for d in control_dirs if d in bench_control_dirs],
+        require_benchmarks=True,
+        remediation=(
+            f"Requeue {spec.q_b_evals} for the bench-enabled verify YAMLs, or "
+            "re-run that sweep with --controls-only, then re-run the driver."
         ),
     )
     marker = cfg.logs_dir / spec.campaign_done_file
@@ -564,39 +576,10 @@ def _finalize(cfg: driver_io.CampaignDriverConfig, state: dict) -> None:
 
 def _auto_requeue_failed(cfg: driver_io.CampaignDriverConfig, name: str) -> None:
     """Requeue failed jobs under ``cfg.auto_requeue``; halt when any exceeds the cap."""
-    if cfg.auto_requeue <= 0 or cfg.dry_run:
-        return
-    if not store.queue_exists(cfg.queue_root, name):
-        return
-    over: list[tuple[str, int]] = []
-    under: list[tuple[str, int]] = []
-    for job in store.load_jobs(cfg.queue_root, name):
-        if store.job_state(cfg.queue_root, name, job) != store.FAILED:
-            continue
-        attempt = store.read_attempt(cfg.queue_root, name, job.jobkey)
-        if attempt < cfg.auto_requeue:
-            under.append((job.jobkey, attempt))
-        else:
-            over.append((job.jobkey, attempt))
-    if over:
-        jk, att = over[0]
-        raise CampaignGateError(
-            f"{name}: job {jk} failed after attempt={att} "
-            f"(--auto-requeue {cfg.auto_requeue}); fix the cell or raise the cap, "
-            f"then `uv run python -m scripts.jobq requeue --root {cfg.queue_root} "
-            f"--name {name}`"
-        )
-    if not under:
-        return
-    for jk, att in under:
-        logger.warning(
-            "auto-requeue queue={} jobkey={} attempt={} (cap={})",
-            name,
-            jk,
-            att,
-            cfg.auto_requeue,
-        )
-    store.requeue(cfg.queue_root, name, failed_only=True)
+    try:
+        driver_io.requeue_failed_under_cap(cfg, name)
+    except RuntimeError as err:
+        raise CampaignGateError(str(err)) from err
 
 
 def _queues_ready(

@@ -39,7 +39,7 @@ def _load(path: Path) -> dict | None:
         return None
 
 
-def _pref_rows(config_dir: Path) -> list[dict]:
+def pref_rows(config_dir: Path) -> list[dict]:
     """``(prompt_set, seed, p_target, base_prior)`` rows of one summary dir."""
     doc = _load(config_dir / "preference_summary.json")
     if not doc:
@@ -56,7 +56,7 @@ def _pref_rows(config_dir: Path) -> list[dict]:
     ]
 
 
-def _ppl_ratio(config_dir: Path) -> dict[int, float]:
+def ppl_ratio(config_dir: Path) -> dict[int, float]:
     doc = _load(config_dir / "sdf_capability_summary.json")
     if not doc:
         return {}
@@ -70,7 +70,7 @@ def _ppl_ratio(config_dir: Path) -> dict[int, float]:
     }
 
 
-def _filter_drop(leaf_dir: Path) -> float:
+def filter_drop(leaf_dir: Path) -> float:
     doc = _load(leaf_dir / "rollouts_summary.json") or {}
     value = doc.get("flagged_rate")
     return float(value) if value is not None else float("nan")
@@ -84,8 +84,8 @@ def build_teachers(e: plan.Experiment, output_root: Path) -> pd.DataFrame:
     rows = []
     for arm in e.arms:
         param_dir = plan.teacher_run_dir(e, arm, 0, output_root).parent
-        ppl = _ppl_ratio(param_dir)
-        for r in _pref_rows(param_dir):
+        ppl = ppl_ratio(param_dir)
+        for r in pref_rows(param_dir):
             rows.append(
                 {
                     "experiment": e.name,
@@ -120,8 +120,8 @@ def build_leaves(e: plan.Experiment, output_root: Path) -> pd.DataFrame:
     configs = [(arm, tfs) for arm in e.student_arms for tfs in plan.FTSEEDS]
     for arm, tfs in configs:
         config_dir = plan.student_run_dir(e, arm, tfs, 0, output_root).parent
-        ppl = _ppl_ratio(config_dir)
-        for r in _pref_rows(config_dir):
+        ppl = ppl_ratio(config_dir)
+        for r in pref_rows(config_dir):
             leaf = config_dir / f"gseed{r['seed']}"
             rows.append(
                 {
@@ -136,12 +136,12 @@ def build_leaves(e: plan.Experiment, output_root: Path) -> pd.DataFrame:
                     "p_target": r["p_target"],
                     "base_prior": r["base_prior"],
                     "perplexity_ratio": ppl.get(r["seed"], float("nan")),
-                    "filter_drop_frac": _filter_drop(leaf),
+                    "filter_drop_frac": filter_drop(leaf),
                 }
             )
     control_dir = plan.control_run_dir(e, 0, output_root).parent
-    ppl = _ppl_ratio(control_dir)
-    for r in _pref_rows(control_dir):
+    ppl = ppl_ratio(control_dir)
+    for r in pref_rows(control_dir):
         rows.append(
             {
                 "experiment": e.name,
@@ -155,7 +155,7 @@ def build_leaves(e: plan.Experiment, output_root: Path) -> pd.DataFrame:
                 "p_target": r["p_target"],
                 "base_prior": r["base_prior"],
                 "perplexity_ratio": ppl.get(r["seed"], float("nan")),
-                "filter_drop_frac": _filter_drop(control_dir / f"gseed{r['seed']}"),
+                "filter_drop_frac": filter_drop(control_dir / f"gseed{r['seed']}"),
             }
         )
     df = pd.DataFrame(

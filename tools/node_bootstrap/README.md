@@ -12,6 +12,7 @@ Rebuilds a fleet node (e.g. `a40-cluster-3`) from a wiped home. Everything runs 
    - The exact `~/.zshrc`, `~/.zshenv`, `~/.local/bin/env` and `~/.bashrc` tail are the heredocs in `bootstrap_node.sh`, which is the one source for them.
    - `~/.zshrc` is soar's minimal config plus `POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD=true`; the p10k theme is never sourced.
    - `~/.zshenv` is soar's plus `SL_JOBQ_LOCK_PREFIX=/tmp/subliminal_jobq_vishesh` and `UV_FROZEN=1`.
+   - No GitHub SSH on the node yet: pass `--no-clone` instead of `--sha` (shell files, uv, nvitop only), then re-run with `--sha` once `ssh -T git@github.com` works. `push_node_secrets.sh` then stops before `paths_local.yaml`, and step 4 waits for the clone.
 3. **Secrets and agent config:** `tools/node_bootstrap/push_node_secrets.sh <alias>` (run on soar).
 4. **Agent context:** `tools/node_bootstrap/sync_agent_context.sh <alias>` (run on soar).
    - Copies soar's untracked `.claude/` and untracked `docs/` one way to the node.

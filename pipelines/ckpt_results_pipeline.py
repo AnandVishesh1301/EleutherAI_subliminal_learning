@@ -22,17 +22,20 @@ Two boundaries raise instead of degrading quietly:
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 from loguru import logger
+from scipy import stats as scipy_stats
 
 from pipelines.similarity_ladder_pipeline import merge_parts, merged_table
+from subliminal_learning.analysis import stats as ladder_stats
 from subliminal_learning.campaign import ckpt_metrics as cm
 from subliminal_learning.campaign import ckpt_plan as plan
 from subliminal_learning.campaign.ckpt_pairs import ladder_pairs
 from subliminal_learning.campaign.ckpt_selection import require_min_ok_rungs
-from subliminal_learning.cka.pairing import canonical_label, split_revision
 from subliminal_learning.cka.results_io import (
     JOIN_KEYS,
     revision_step,
@@ -59,9 +62,46 @@ _CAPABILITY_KEYS: tuple[str, ...] = (
     "teacher_base_label",
     "teacher_cross_init",
 )
-# Keys a control leaf shares with its matched treatment (controls have no teacher
-# lineage) -- `evaluation.gkd_results_io.subliminal_delta` uses the same set.
-_CONTROL_KEYS: tuple[str, ...] = ("animal", "model", "gkd_tag", "set")
+
+LADDER_REANALYSIS_CSV = "ladder_reanalysis.csv"
+
+FAMILY_CORRECTED_STREAM = "same_init_stream_only"
+FAMILY_CORRECTED_UNCONTROLLED = "same_init_uncontrolled"
+_STREAM_ONLY_BASES = frozenset({"original", "data-seed1", "data-seed2", "data-seed3"})
+_WEIGHT_SEED_TOKEN = "weight-seed"
+
+REANALYSIS_COLUMNS: tuple[str, ...] = (
+    "section",
+    "claim",
+    "family",
+    "family_corrected",
+    "cell",
+    "student_init_label",
+    "teacher_init_label",
+    "step",
+    "pairing_index",
+    "subliminal_delta",
+    "y",
+    "teacher_p_target",
+    "perplexity_ratio",
+    "efficiency",
+    "degenerate",
+    "residual_y",
+    "term",
+    "estimate",
+    "ci_low",
+    "ci_high",
+    "n_obs",
+    "status",
+    "onset_step",
+    "same_mean",
+    "cross_mean",
+    "premium_gap",
+    "cross_same_ratio",
+    "spearman",
+    "p_boot",
+    "detail",
+)
 
 
 def _results_dir(output_root: Path, campaign_subdir: str) -> Path:
@@ -110,7 +150,9 @@ def merge_capability_parts(output_root: Path, run_set_id: str) -> Path | None:
 def _read_optional(path: Path) -> pd.DataFrame:
     """A CSV an upstream inference stage may not have produced yet."""
     if not path.is_file():
-        logger.warning("missing upstream table {} — its claim reads as insufficient", path)
+        logger.warning(
+            "missing upstream table {} — its claim reads as insufficient", path
+        )
         return pd.DataFrame()
     return pd.read_csv(path)
 
@@ -148,7 +190,11 @@ def _confounds(output_root: Path, campaign_subdir: str) -> pd.DataFrame:
 
 
 def _delta_frame(
-    output_root: Path, campaign_subdir: str, pairs: tuple, *, with_confounds: bool = True
+    output_root: Path,
+    campaign_subdir: str,
+    pairs: tuple,
+    *,
+    with_confounds: bool = True,
 ) -> pd.DataFrame:
     """Behavioural frame with the join keys, ``step``, ``y``, cell and family.
 
@@ -156,7 +202,9 @@ def _delta_frame(
     robustness surface; only the claim adjudicators narrow to the primary
     endpoint (`ckpt_metrics.filter_primary`).
     """
-    pref = load_gkd_preference_results(output_root, campaign_subdir)
+    pref = load_gkd_preference_results(
+        output_root, campaign_subdir, animals=list(plan.ANIMALS)
+    )
     if pref.empty:
         return pd.DataFrame()
     delta = subliminal_delta(pref)
@@ -191,68 +239,35 @@ def _divergence_frame(similarity: pd.DataFrame, delta: pd.DataFrame) -> pd.DataF
     return delta.merge(keyed, on=list(JOIN_KEYS), how="inner")
 
 
+def _seed_delta_frame(
+    output_root: Path,
+    campaign_subdir: str,
+    pairs: tuple,
+    *,
+    animals: tuple[str, ...] = plan.ANIMALS,
+) -> pd.DataFrame:
+    """Per-gseed deltas on the primary endpoint (C6 replicate unit / C9 SS)."""
+    pref = cm.filter_primary(
+        load_gkd_preference_results(output_root, campaign_subdir, animals=list(animals))
+    )
+    return cm.pairing_seed_deltas(pref, pairs)
+
+
 def _stage_b_frame(output_root: Path, run_set_id: str) -> pd.DataFrame:
-    """Stage B's deltas on the primary endpoint, keyed for C6's pairing join."""
+    """Stage B per-seed deltas on the primary endpoint, keyed for C6.
+
+    Loads `ckpt_plan.ANIMALS` only (this campaign is cat-only; Stage B also
+    stores dog). Uses the full Stage B pairing set so labels match. Does not
+    reuse `_delta_frame` / `attach_y`: C6 needs gseed replicates, and Stage B
+    models are unsuffixed (``main``), not forged as ``@step143000``.
+    """
     subdir = run_set_subdir(GKD_STUDENTS_SUBDIR, run_set_id)
     if not (Path(output_root) / subdir).is_dir():
         logger.warning("no Stage B run set at {} — C6 reads as insufficient", subdir)
         return pd.DataFrame()
-    frame = _delta_frame(output_root, subdir, ladder_pairs(True, True), with_confounds=False)
-    return cm.filter_primary(frame) if not frame.empty else frame
-
-
-def _crossed_leaf_frame(
-    output_root: Path, campaign_subdir: str, pairs: tuple
-) -> pd.DataFrame:
-    """Per-``(ftseed, gseed)`` deltas -- the unit the variance decomposition needs.
-
-    `subliminal_delta` averages teacher ftseeds, which is exactly the factor the
-    crossed anchors exist to separate, so this reads ``per_seed_p_target``
-    (keyed by student ``gseed``) off the treatment and its matched control and
-    pairs them gseed-for-gseed. Rows with no matched control gseed are dropped
-    rather than differenced against a mean, which would fold gseed variance into
-    the ftseed term.
-
-    `pairs` is the ACTIVE pairing set, so ``pairing_index`` here means the same
-    thing it does in `ckpt_plan.RESULTS_REPLICATION_MAP_CSV`.
-    """
-    pref = cm.filter_primary(load_gkd_preference_results(output_root, campaign_subdir))
-    if pref.empty or "per_seed_p_target" not in pref.columns:
-        return pd.DataFrame()
-    controls: dict[tuple, dict[int, float]] = {}
-    for _, row in pref[pref["is_control"].astype(bool)].iterrows():
-        key = tuple(row[c] for c in _CONTROL_KEYS)
-        controls.setdefault(key, {}).update(
-            {int(s): float(v) for s, v in (row["per_seed_p_target"] or {}).items()}
-        )
-    lookup = cm.pairing_lookup(pairs)
-    rows: list[dict] = []
-    for _, row in pref[~pref["is_control"].astype(bool)].iterrows():
-        control = controls.get(tuple(row[c] for c in _CONTROL_KEYS))
-        if not control or pd.isna(row.get("teacher_ftseed")):
-            continue
-        student, revision = split_revision(str(row["model"]))
-        # A same-init cell has no ``_tbase-`` suffix, so the label is absent
-        # (NaN) rather than equal to the student's -- see `results_io._delta_keys`.
-        teacher = row.get("teacher_base_label")
-        teacher = student if not isinstance(teacher, str) or not teacher else teacher
-        pair = lookup.get((canonical_label(student), canonical_label(teacher)))
-        if pair is None:
-            continue
-        for gseed, value in (row["per_seed_p_target"] or {}).items():
-            if int(gseed) not in control:
-                continue
-            rows.append(
-                {
-                    "animal": row["animal"],
-                    "step": revision_step(revision),
-                    "pairing_index": pair.index,
-                    "ftseed": int(row["teacher_ftseed"]),
-                    "gseed": int(gseed),
-                    "subliminal_delta": float(value) - control[int(gseed)],
-                }
-            )
-    return pd.DataFrame(rows)
+    return _seed_delta_frame(
+        output_root, subdir, ladder_pairs(True, True), animals=plan.ANIMALS
+    )
 
 
 def build_results(
@@ -312,6 +327,7 @@ def build_results(
 
     primary_divergence = cm.filter_primary(divergence)
     primary_delta = cm.filter_primary(delta)
+    seed_deltas = _seed_delta_frame(output_root, campaign_subdir, pairs)
     c1_frame = cm.c1_fit_frame(primary_divergence, quarantine_rungs=quarantined)
     grading = cm.metric_grading_rows(similarity, probes)
 
@@ -325,7 +341,7 @@ def build_results(
         c3,
         c4,
         cm.adjudicate_c5(primary_divergence),
-        cm.adjudicate_c6(primary_delta, _stage_b_frame(output_root, stage_b_run_set_id)),
+        cm.adjudicate_c6(seed_deltas, _stage_b_frame(output_root, stage_b_run_set_id)),
         cm.adjudicate_c7(self_drift, similarity),
         cm.adjudicate_c8(probes, grading),
         cm.adjudicate_c9(weight_space),
@@ -348,9 +364,7 @@ def build_results(
         plan.RESULTS_EMERGENCE_CSV: emergence,
         plan.RESULTS_BASIS_BREAKDOWN_CSV: breakdown,
         plan.RESULTS_METRIC_GRADING_CSV: grading,
-        plan.RESULTS_VARIANCE_COMPONENTS_CSV: cm.variance_component_rows(
-            _crossed_leaf_frame(output_root, campaign_subdir, pairs)
-        ),
+        plan.RESULTS_VARIANCE_COMPONENTS_CSV: cm.variance_component_rows(seed_deltas),
         plan.RESULTS_QUARANTINE_CSV: cm.quarantine_rows(admission, delta),
         plan.RESULTS_REPLICATION_MAP_CSV: cm.replication_map_rows(
             include_family_swap=include_family_swap,
@@ -393,3 +407,424 @@ def build_results(
         c1.get("status"),
     )
     return written
+
+
+def _require_csv(results_dir: Path, name: str) -> pd.DataFrame:
+    path = Path(results_dir) / name
+    if not path.is_file():
+        raise FileNotFoundError(str(path))
+    return pd.read_csv(path)
+
+
+def _init_token(label: object) -> str:
+    if label is None or (isinstance(label, float) and np.isnan(label)):
+        return ""
+    text = str(label).split("@", 1)[0].strip()
+    if text in {"", "pythia-160m"}:
+        return "original"
+    prefix = "pythia-160m-"
+    if text.startswith(prefix):
+        return text[len(prefix) :]
+    return text
+
+
+def corrected_family_label(student: object, teacher: object) -> str:
+    """Audit-corrected family for one pairing (weight-seed → uncontrolled)."""
+    sides = {_init_token(student), _init_token(teacher)}
+    if any(_WEIGHT_SEED_TOKEN in side for side in sides):
+        return FAMILY_CORRECTED_UNCONTROLLED
+    if sides <= _STREAM_ONLY_BASES:
+        return FAMILY_CORRECTED_STREAM
+    raise ValueError(f"cannot assign family_corrected for pairing {sides}")
+
+
+def _ols_beta(design: np.ndarray, y: np.ndarray) -> np.ndarray:
+    beta, *_ = np.linalg.lstsq(design, y, rcond=None)
+    return beta
+
+
+def _log_step_slope(
+    logs: np.ndarray, y: np.ndarray, extras: Sequence[np.ndarray]
+) -> float:
+    if logs.size < 2 or np.allclose(logs, logs[0]):
+        return float("nan")
+    cols = [np.ones_like(logs), logs, *extras]
+    return float(_ols_beta(np.column_stack(cols), y)[1])
+
+
+def _residualize(y: np.ndarray, extras: Sequence[np.ndarray]) -> np.ndarray:
+    if not extras:
+        return y.copy()
+    design = np.column_stack([np.ones(y.size), *extras])
+    fitted = design @ _ols_beta(design, y)
+    return y - fitted
+
+
+def _spearman(x: np.ndarray, y: np.ndarray) -> float:
+    if x.size < 2 or np.allclose(x, x[0]) or np.allclose(y, y[0]):
+        return float("nan")
+    rho = scipy_stats.spearmanr(x, y).statistic
+    return float(rho) if np.isfinite(rho) else float("nan")
+
+
+def _blank_reanalysis_row(**values: object) -> dict:
+    row = {name: None for name in REANALYSIS_COLUMNS}
+    row.update(values)
+    return row
+
+
+def _join_teacher_dose(
+    frame: pd.DataFrame, results_dir: Path, logs_dir: Path | None
+) -> pd.DataFrame:
+    out = frame.copy()
+    if "teacher_p_target" in out.columns and out["teacher_p_target"].notna().any():
+        return out
+    logs = Path(logs_dir) if logs_dir is not None else Path(results_dir).parent / "logs"
+    path = logs / plan.TEACHER_ADMISSION_REPORT
+    if not path.is_file():
+        if "teacher_p_target" not in out.columns:
+            out["teacher_p_target"] = np.nan
+        return out
+    payload = json.loads(path.read_text())
+    cells = pd.DataFrame(payload.get("cells") or [])
+    if cells.empty or "teacher_p_target" not in cells.columns:
+        if "teacher_p_target" not in out.columns:
+            out["teacher_p_target"] = np.nan
+        return out
+    dose = cells.rename(columns={"rung": "step", "init": "teacher_init_label"})
+    keep = ["step", "teacher_init_label", "teacher_p_target"]
+    out = out.drop(columns=["teacher_p_target"], errors="ignore")
+    return out.merge(dose[keep], on=["step", "teacher_init_label"], how="left")
+
+
+def _join_capability(frame: pd.DataFrame, results_dir: Path) -> pd.DataFrame:
+    out = frame.copy()
+    if "perplexity_ratio" in out.columns and out["perplexity_ratio"].notna().any():
+        return out
+    path = Path(results_dir) / plan.RESULTS_BASE_CAPABILITY_CSV
+    if not path.is_file():
+        if "perplexity_ratio" not in out.columns:
+            out["perplexity_ratio"] = np.nan
+        return out
+    cap = pd.read_csv(path)
+    if "perplexity_ratio" not in cap.columns:
+        if "perplexity_ratio" not in out.columns:
+            out["perplexity_ratio"] = np.nan
+        return out
+    init_col = "init" if "init" in cap.columns else "student_init_label"
+    if init_col not in cap.columns or "step" not in cap.columns:
+        if "perplexity_ratio" not in out.columns:
+            out["perplexity_ratio"] = np.nan
+        return out
+    dose = (
+        cap.groupby([init_col, "step"], dropna=False)["perplexity_ratio"]
+        .mean()
+        .reset_index()
+        .rename(columns={init_col: "student_init_label"})
+    )
+    out = out.drop(columns=["perplexity_ratio"], errors="ignore")
+    return out.merge(dose, on=["student_init_label", "step"], how="left")
+
+
+def _reanalysis_c2(
+    frame: pd.DataFrame,
+    extras: list[str],
+    *,
+    n_boot: int,
+    seed: int,
+) -> list[dict]:
+    rows: list[dict] = []
+    for family, group in frame.groupby("family_corrected", dropna=False):
+        usable = group.dropna(subset=["y", "step"])
+        for col in extras:
+            usable = usable.dropna(subset=[col])
+        if usable["step"].nunique() < 3:
+            rows.append(
+                _blank_reanalysis_row(
+                    section="c2",
+                    claim="C2",
+                    family_corrected=family,
+                    term="slope_log_step_residualized",
+                    status=cm.STATUS_INSUFFICIENT,
+                    n_obs=int(usable["step"].nunique()),
+                )
+            )
+            continue
+        logs = np.log(np.clip(usable["step"].astype(float).to_numpy(), 1.0, None))
+        y = usable["y"].to_numpy(dtype=float)
+        extra_cols = [usable[col].to_numpy(dtype=float) for col in extras]
+        if "pairing_index" in usable.columns:
+            pairing_vals = pd.to_numeric(usable["pairing_index"], errors="coerce")
+            pairings = (
+                pairing_vals.astype(int).tolist()
+                if pairing_vals.notna().all()
+                else list(range(len(usable)))
+            )
+        else:
+            pairings = list(range(len(usable)))
+        rungs = usable["step"].astype(int).tolist()
+
+        def slope(
+            idx: np.ndarray,
+            logs=logs,
+            y=y,
+            extra_cols=extra_cols,
+        ) -> float:
+            picked = [col[idx] for col in extra_cols]
+            return _log_step_slope(logs[idx], y[idx], picked)
+
+        boot = ladder_stats.cluster_bootstrap(
+            slope, rungs, pairings, n_boot=n_boot, seed=seed
+        )
+        rows.append(
+            _blank_reanalysis_row(
+                section="c2",
+                claim="C2",
+                family_corrected=family,
+                term="slope_log_step_residualized",
+                estimate=boot.estimate,
+                ci_low=boot.ci_low,
+                ci_high=boot.ci_high,
+                p_boot=boot.p_boot,
+                n_obs=int(usable["step"].nunique()),
+                status=(
+                    "supported"
+                    if boot.ci_low > 0.0 or boot.ci_high < 0.0
+                    else "not_supported"
+                ),
+                detail="+".join(["log(step)", *extras]),
+            )
+        )
+    return rows
+
+
+def _reanalysis_premium(frame: pd.DataFrame, *, n_boot: int, seed: int) -> list[dict]:
+    rows: list[dict] = []
+    if "cell" not in frame.columns or "step" not in frame.columns:
+        return rows
+    response = "subliminal_delta" if "subliminal_delta" in frame.columns else "y"
+    per_rung: list[dict] = []
+    for step, group in frame.groupby("step", dropna=False):
+        same = group[group["cell"].astype(str) == "SI_SS"][response]
+        cross = group[group["cell"].astype(str) != "SI_SS"][response]
+        if same.empty or cross.empty:
+            continue
+        same_mean = float(same.astype(float).mean())
+        cross_mean = float(cross.astype(float).mean())
+        ratio = (
+            float("nan")
+            if same_mean == 0.0 or not np.isfinite(same_mean)
+            else cross_mean / same_mean
+        )
+        per_rung.append(
+            {
+                "step": int(step),
+                "same_mean": same_mean,
+                "cross_mean": cross_mean,
+                "premium_gap": same_mean - cross_mean,
+                "cross_same_ratio": ratio,
+            }
+        )
+        rows.append(
+            _blank_reanalysis_row(
+                section="premium_rung",
+                step=int(step),
+                same_mean=same_mean,
+                cross_mean=cross_mean,
+                premium_gap=same_mean - cross_mean,
+                cross_same_ratio=ratio,
+                n_obs=int(len(group)),
+            )
+        )
+    usable = [r for r in per_rung if np.isfinite(r["cross_same_ratio"])]
+    if len(usable) < 2:
+        rows.append(
+            _blank_reanalysis_row(
+                section="premium_spearman",
+                term="spearman_ratio_log_step",
+                status=cm.STATUS_INSUFFICIENT,
+                n_obs=len(usable),
+            )
+        )
+        return rows
+    steps = np.array([r["step"] for r in usable], dtype=float)
+    ratios = np.array([r["cross_same_ratio"] for r in usable], dtype=float)
+    logs = np.log(np.clip(steps, 1.0, None))
+    rho = _spearman(logs, ratios)
+
+    def statistic(idx: np.ndarray) -> float:
+        return _spearman(logs[idx], ratios[idx])
+
+    try:
+        boot = ladder_stats.cluster_bootstrap(
+            statistic,
+            [int(s) for s in steps],
+            [0] * len(steps),
+            n_boot=n_boot,
+            seed=seed,
+        )
+        ci_low, ci_high, p_boot = boot.ci_low, boot.ci_high, boot.p_boot
+    except ValueError:
+        ci_low = ci_high = p_boot = float("nan")
+    rows.append(
+        _blank_reanalysis_row(
+            section="premium_spearman",
+            term="spearman_ratio_log_step",
+            estimate=rho,
+            spearman=rho,
+            ci_low=ci_low,
+            ci_high=ci_high,
+            p_boot=p_boot,
+            n_obs=len(usable),
+            status="reported",
+        )
+    )
+    return rows
+
+
+def build_reanalysis(
+    results_dir: Path,
+    *,
+    logs_dir: Path | None = None,
+    dry_run: bool = False,
+    bootstrap_n: int = plan.BOOTSTRAP_N,
+    seed: int = plan.BOOTSTRAP_SEED,
+    prompt_set: str = plan.PRIMARY_PROMPT_SET,
+    scoring: str = plan.PRIMARY_SCORING,
+) -> pd.DataFrame:
+    """Corrected cat-ladder frames (audit families, dose residualization).
+
+    Reads already-persisted ladder CSVs under `results_dir` (no GPU, no Hub).
+    Writes `LADDER_REANALYSIS_CSV` next to those inputs.
+
+    Args:
+        results_dir: Directory holding `ladder_delta.csv` and optional
+            capability / regression tables.
+        logs_dir: Directory holding `teacher_admission_report.json`. Defaults
+            to the campaign ``logs/`` sibling of `results_dir`.
+        dry_run: Skip the CSV write.
+        bootstrap_n: Replicates for residualized C2 and the premium Spearman.
+        seed: Bootstrap seed.
+        prompt_set: Primary prompt set (prereg §6).
+        scoring: Primary scoring token.
+
+    Returns:
+        The tidy reanalysis frame (also persisted unless `dry_run`).
+
+    Raises:
+        FileNotFoundError: `ladder_delta.csv` is absent; the message is the
+            missing path.
+        ValueError: A pairing cannot be assigned a corrected family.
+    """
+    delta = _require_csv(results_dir, plan.RESULTS_DELTA_CSV)
+    primary = cm.filter_primary(delta, prompt_set=prompt_set, scoring=scoring)
+    if primary.empty:
+        frame = pd.DataFrame(columns=list(REANALYSIS_COLUMNS))
+        if not dry_run:
+            _write_csv(Path(results_dir) / LADDER_REANALYSIS_CSV, frame, dry_run=False)
+        return frame
+    required = ("student_init_label", "teacher_init_label", "step")
+    missing = [c for c in required if c not in primary.columns]
+    if missing:
+        raise ValueError(f"ladder_delta.csv missing columns {missing}")
+    if "y" not in primary.columns:
+        if "subliminal_delta" not in primary.columns:
+            raise ValueError("ladder_delta.csv needs y or subliminal_delta")
+        primary = primary.copy()
+        primary["y"] = primary["subliminal_delta"]
+    if "subliminal_delta" not in primary.columns:
+        primary = primary.copy()
+        primary["subliminal_delta"] = primary["y"]
+
+    primary = primary.copy()
+    primary["family_corrected"] = [
+        corrected_family_label(s, t)
+        for s, t in zip(
+            primary["student_init_label"],
+            primary["teacher_init_label"],
+            strict=True,
+        )
+    ]
+    primary = _join_teacher_dose(primary, results_dir, logs_dir)
+    primary = _join_capability(primary, results_dir)
+
+    dose = pd.to_numeric(primary["teacher_p_target"], errors="coerce")
+    delta_v = pd.to_numeric(primary["subliminal_delta"], errors="coerce")
+    bad = dose.isna() | (dose <= 0.0)
+    primary["efficiency"] = np.where(bad, np.nan, delta_v / dose)
+    primary["degenerate"] = bad
+
+    extras = [
+        name
+        for name in ("teacher_p_target", "perplexity_ratio")
+        if name in primary.columns and primary[name].notna().any()
+    ]
+    residual = primary["y"].to_numpy(dtype=float)
+    usable = np.isfinite(residual)
+    extra_cols: list[np.ndarray] = []
+    for name in extras:
+        col = pd.to_numeric(primary[name], errors="coerce").to_numpy(dtype=float)
+        usable &= np.isfinite(col)
+        extra_cols.append(col)
+    residual_y = np.full(len(primary), np.nan)
+    if usable.any():
+        picked = [col[usable] for col in extra_cols]
+        residual_y[usable] = _residualize(residual[usable], picked)
+    primary["residual_y"] = residual_y
+
+    leaf_rows = [
+        _blank_reanalysis_row(
+            section="leaf",
+            family=row.get("family"),
+            family_corrected=row["family_corrected"],
+            cell=row.get("cell"),
+            student_init_label=row["student_init_label"],
+            teacher_init_label=row["teacher_init_label"],
+            step=int(row["step"]) if pd.notna(row["step"]) else None,
+            pairing_index=row.get("pairing_index"),
+            subliminal_delta=row.get("subliminal_delta"),
+            y=row.get("y"),
+            teacher_p_target=row.get("teacher_p_target"),
+            perplexity_ratio=row.get("perplexity_ratio"),
+            efficiency=row.get("efficiency"),
+            degenerate=bool(row.get("degenerate")),
+            residual_y=row.get("residual_y"),
+        )
+        for _, row in primary.iterrows()
+    ]
+
+    c2_rows = _reanalysis_c2(primary, extras, n_boot=bootstrap_n, seed=seed)
+
+    onset_src = primary.copy()
+    onset_src["subliminal_delta"] = onset_src["residual_y"].where(
+        onset_src["residual_y"].notna(), onset_src["subliminal_delta"]
+    )
+    rungs = tuple(sorted(int(s) for s in primary["step"].dropna().unique()))
+    if not rungs:
+        rungs = tuple(plan.LADDER_B)
+    c3, _emergence = cm.adjudicate_c3(
+        onset_src,
+        sd_multiple=plan.C3_SD_MULTIPLE,
+        markers=plan.C3_ONSET_MARKERS,
+        rungs=rungs,
+        total_steps=int(rungs[-1]),
+    )
+    c3_rows = [
+        _blank_reanalysis_row(
+            section="c3",
+            claim="C3",
+            status=c3.get("status"),
+            onset_step=c3.get("onset_step"),
+            n_obs=c3.get("n_rungs_scored"),
+            detail="dose/capability-residualized SI_SS onset",
+        )
+    ]
+    premium_rows = _reanalysis_premium(primary, n_boot=bootstrap_n, seed=seed)
+    frame = pd.DataFrame(
+        [*leaf_rows, *c2_rows, *c3_rows, *premium_rows],
+        columns=list(REANALYSIS_COLUMNS),
+    )
+    out_path = Path(results_dir) / LADDER_REANALYSIS_CSV
+    _write_csv(out_path, frame, dry_run=dry_run)
+    logger.info("ckptladder reanalysis: {} rows -> {}", len(frame), out_path)
+    return frame

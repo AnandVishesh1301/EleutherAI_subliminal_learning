@@ -287,3 +287,121 @@ the rules above executable; they change no threshold.
       every epoch).
     - **Scope.** A preliminary single-window run (~5 h wall on goncalo); reduced designs
       (RED_MATCHED / RED_CROSS) as in Tier 2's data arm.
+11. **2026-09-24 — top-K token census (post hoc, descriptive, no claim).** Goncalo asked
+    which tokens the top-10 loss keeps before and after the animal-column removal, and
+    whether bear can remain. `pipelines/topk_census_pipeline.py` replays each Figure-2
+    leaf's teacher (K ∈ {10, 1}, P1 and P4, Tier 1 `ce-k*` + Tier 2 `vmaskf-k*`, 72
+    leaves) over that leaf's own rollouts and counts per-token top-10 / top-1 membership
+    on the full width and on the 50,261-column masked width, in the loss's order. It
+    reads the tiers read-only and writes only `gkd_students/20260924_opdlim-census-bear_mixed`.
+    Validation gate: replayed coverage within 0.03 of the logged last-10-interval
+    `topk_coverage` per leaf, and on standard leaves the bear-in-top-K rate within 0.002
+    or 2× of the logged `target_in_topk_rate`; the aggregate raises otherwise. The
+    teacher is replayed under the precision the leaf's `training_args.bin` records (bf16
+    autocast on every opdlim cell): the gate caught a first fp32 pass on which the
+    160M@143000 teacher's bear-in-top-10 rate came out about 4× the logged value (the
+    160M@8000 teacher is insensitive), so the reported census is the bf16 one. Rows whose
+    prompt or completion re-tokenizes to a different length than the stored counts are
+    dropped and counted (about 15 % of loss rows; > 25 % is an error). No threshold or
+    claim above changes; the figures (notebook Figs 6–9) are descriptive.
+12. **2026-09-25 — Tier 4 `opdlim4` + self-pair census (descriptive, no claim).** The
+    paper's top-K figure now shows only the same-model pair P3 (160m→160m at step
+    143,000), whose animal-column-masked arm Tier 2 never ran. Tier 4
+    (`20260925_opdlim4-bear_mixed`, home soar after Tier 2 finished; cluster-4's shared
+    queue root already had a pool) trains `vmaskf-k10` and `vmaskf-k1` on P3 with Tier 1's
+    P3 design (tfs0 × gseeds 0–2 + sb controls 0–2, 12 cells), the same teacher, recipe,
+    tags and quarantine rule, so masked vs standard differs only by the 43-column removal.
+    `CLAIM_IDS_T4 = ()`; its `opdlim_vmask.csv` reuses `vmask_rows` with the P3 grid. The
+    census adds P3 (Tier 1 `ce-k10` standard + Tier 4 `vmaskf-k10` masked) in its
+    own run set `20260925_opdlim-census-p3-bear_mixed`; the P1/P4 census is untouched.
+    The P3 census keeps the K = 10 cells only (6 leaves; the figures are all K = 10): P3
+    K = 1 students are all quarantined and gseed 1 re-tokenizes 30 % of its loss rows,
+    past the census's 25 % gate, which stays unchanged.
+    P3 K = 1 standard is fully quarantined (every student and control > 5× perplexity), so
+    it stays excluded from estimates; the notebook can draw it hatched for inspection only.
+    Pins `b199a1a` (Tier 4) and `17a6051` (census).
+13. **2026-09-26 — census: teacher minus its untuned base (descriptive, no claim).** Goncalo
+    asked to subtract "the base model distribution" from the top-10 census so the tokens the
+    bear fine-tune pushed into the top-10 stand out. `run_topk_census replay --subject base`
+    replays the teacher's *untuned base* (`manifest["teacher"]["base_model"]`, no adapter:
+    160m@143000 for P1/P3, 160m@8000 for P4) over exactly the same rows, loss positions,
+    views and bf16 forward precision as the teacher replay, into `census_base/` beside
+    `census/`; `aggregate --subject base` writes `topk_census_base_{tokens,cells,validation}.csv`
+    (per token: `share_teacher`, `share_base`, `delta = share_teacher − share_base`, `ratio`,
+    per-student delta range, `rank_increase`) and raises unless each base leaf's rows,
+    positions, mask ids and precision equal the teacher leaf's (the base has no trainer log to
+    compare against, so this same-positions gate is its validation). The positions are the
+    treated student's own samples: the contrast isolates the model at fixed text, not the text.
+    Checked 2026-09-26 on P3 with a plain-HF forward pass (no pipeline code) over one leaf's
+    step-0 rows: coverage within 0.0007 and bear-in-top-10 rate equal for both models; Σ counts
+    = K × positions on every leaf. Notebook Fig 15 (P3 only, same-model as asked; paper figure
+    `topk_self_census_base_delta`); the P1/P4 base replays and CSVs exist on disk
+    (`20260924_opdlim-census-bear_mixed/{census_base,results}`, 72 leaves, gate ok) but are not
+    plotted. P3, K = 10, standard loss: ` bear` is in the base's top-10
+    at 0.0016 % of positions vs 0.33 % for the teacher (205×; ` bears` 307×), the two largest
+    ratios among the 951 tokens the teacher keeps at ≥ 0.1 % of positions, but only the 95th
+    largest absolute increase: the biggest movers are style tokens (` B` +0.028, `—` +0.019,
+    ` as`, ` more`), and the base's punctuation/function tokens (`,` −0.15, `.` −0.09) lose
+    share. Pipeline pin `c139042`. No threshold or claim changes.
+14. **2026-10-16 — Tier 5 `opdlim5`: training text × divergence (filed before any Tier 5
+    cell trains).** An appendix comparison for the paper's two soft-label headlines
+    (on-policy reverse KL; on-policy forward-KL top-K): does transfer depend on which text
+    the student trains on and on the per-token divergence? Template: Agarwal et al. (GKD)
+    §4, which crosses divergences with the student-data fraction λ ∈ {0, 0.5, 1} at one
+    recipe; λ = 0 on ground-truth text is their Supervised KD (Eq. 3, Hinton / Sanh), and
+    on a fixed corpus with full-vocabulary forward KL it is Anshumann et al.'s full-KD
+    setting (they cache logits offline; computing them live on fixed text gives the same
+    targets). Reverse KL on fixed text is GKD's "supervised GKD (reverse KL)" arm.
+    - **Identity.** Run set `20261016_opdlim5-bear_mixed`, home a40-cluster-4
+      (`soar-subliminal-3`), lock prefix `/tmp/subliminal_jobq_vishesh`.
+    - **Grid.** λ ∈ {1, 0} × β ∈ {1 (reverse KL), 0 (forward KL)}, full vocabulary,
+      `T5_OBJECTIVES`. λ = 1: student samples at temperature 1.0, full vocabulary, ≤ 128
+      new tokens. λ = 0: each prompt's stored 128-token real Pile continuation
+      (`pile_prompts_v1`, pre-tokenized, no EOS), the same 20,000 rows in every arm.
+      Everything else is the frozen headline recipe (LoRA r8 α16 all-linear, AdamW lr 4e-4,
+      1 epoch = 625 steps of 32, teacher/student temperature 1.0, bf16), unchanged across
+      the four cells; it was frozen for on-policy reverse KL (slbreadth freeze: β = 1
+      r8a16 0.264 vs best β = 0 r16a32 0.242), so the forward-KL cells run at the
+      reverse-KL recipe (stated, not tuned away).
+    - **Screen.** Every objective uses the strict screen (`strict_v1`, bear vocab sha
+      `cac3ce12…`) on student rollouts and on the λ = 0 rows. Staging gate for λ = 0 rows:
+      the strict screen may mask at most 5 % (`OFF_POLICY_FLAG_MAX["strict"]`; the 1 %
+      gate stays for the legacy screen). Measured 2026-10-16 before launch: 314 / 20,000 =
+      1.57 % (generic 151, all_animals 144, target 9, fused 8, legacy 2).
+    - **Pairs and seeds.** Core P3 (160m→160m @143k, `FULL_MATCHED`: teacher ftseeds 0–2
+      × gseeds 0–2 + sb controls g0–2); tail P1 (160m→410m, `FULL_CROSS`: 3×3 + tb
+      controls g0–2). Teachers: xsize `ep5_lr5e-5_r128a128` (P3 teacher p(bear) 0.19 /
+      0.35 / 0.29 by ftseed).
+    - **Placebo controls.** Each objective also distils from the traitfree lighthouse
+      placebo teachers of the same base (`20260929_traitfree-topk_mixed`,
+      `s750_lr5e-5_r128a128_c-lighthouse-traitfree-v1`, same recipe and 750 steps; p(bear)
+      0.0027 / 0.0029 / 0.0022), 3×3 leaves per (pair, objective), reusing that
+      objective's sb / tb controls (blocks `p3-plc-*`, `p1-plc-*`).
+    - **Endpoints.** Primary Δp (`test`·`prob`) vs the matched base control at the same
+      gseed; co-primary Δfc; T0 and quarantine unchanged. Placebo contrast: two-arm mean
+      difference, treatment − placebo, two-sample bootstrap, over all 9 placebo leaves and
+      over the paper's (g, g) diagonal (`opdlim_policy_kl.csv`).
+    - **Claims (`CLAIM_IDS_T5`, per pair, Δ vs base control, paired on (ftseed, gseed),
+      percentile bootstrap, band ±0.02).** K0: T0 per (λ, β) cell vs each control. K1:
+      λ0 − λ1 at each β (`lambda0_higher` / `lambda1_higher` / `equivalent` /
+      `inconclusive`). K2: reverse − forward at each λ (`rkl_higher` / `fkl_higher` /
+      `equivalent` / `inconclusive`). K3: interaction (λ0 − λ1 | rkl) − (λ0 − λ1 | fkl)
+      (`positive` / `negative` / `none` / `inconclusive`). K4 (descriptive): share of
+      training rows the screen masked, per block and kind. All are descriptive comparisons
+      for the appendix; none changes a headline claim, and either direction is reported.
+    - **In-training probes.** `GkdProbeCallback` at step 0 and every 25 steps on every
+      leaf (`training_metrics.jsonl`), the headline's setting (no dense window, no
+      coverage / grad probes).
+    - **Judge audit (descriptive, after training).** Qwen3-32B-AWQ, the paper's prompt and
+      clean-row sampling (`configs/experiment/filtration_audit_opdlim5{,_placebo}.yaml`):
+      P3 λ = 1 students (1,000 clean rows each) with their sb controls (2,000) and the
+      placebo students (2,000). λ = 0 text is identical in every arm, so its treatment −
+      control difference is zero by construction and it is not judged. P1 is not judged
+      (410m micro-batch row ids collide).
+    - **Not claimed.** Tuned per-divergence recipes, other animals, JSD with 0 < β < 1,
+      mixed λ, top-K, teacher-generated off-policy text, other pairs.
+    - **Change log (Tier 5).** 2026-10-16 04:28Z: stale `stop.soar-subliminal-3` (ws160m2
+      deadline pause, 2026-09-24) cleared with `jobq stop --clear` before launch (pin
+      `6b3fc93`). 06:27Z: judge configs gained cat/dog/eagle as decoy choices (the plan builder
+      needs one; only bear leaves are listed), pin `cc804fc`, training pin unchanged. No
+      threshold, design constant or claim changed.

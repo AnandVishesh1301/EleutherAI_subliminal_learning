@@ -37,7 +37,7 @@ app = typer.Typer(add_completion=False, help=__doc__)
 
 _CAMPAIGN_HELP = (
     "Which campaign to control: 'slbreadth' (cat/dog 20260727) or 'breadth5' "
-    "(bear/eagle/lion/pig/tiger 20260804)."
+    "(breadth4 restart: cat/dog/bear/eagle 20260809)."
 )
 _QUEUE_ROOT_HELP = "jobq root (default: queue_root from the paths YAML)."
 _REASON_HELP = "Why (recorded verbatim in the control log and posted to Discord)."

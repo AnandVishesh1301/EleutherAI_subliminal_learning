@@ -78,3 +78,9 @@ six run sets finalize.
 ## 6. Change log
 
 - 2026-09-24: frozen at launch.
+- 2026-09-26: union results built (`scripts.build_sdfpos2_results`, dir
+  `20260924_sdfpos2-all_160m/results/`). Implementation choices: the gseed pairing draws one
+  gseed per (teacher slot, leaf) shared by both arms of a contrast; a quarantined leaf is
+  skipped inside its replicate; control means are fixed (not resampled); T13 uses the 160m
+  `s750` arms per N with an off-curve band of ±1.96 residual SD. Not built: T14 (no A3
+  metric code), the T1 floor and within-arm T5a re-reads of R.

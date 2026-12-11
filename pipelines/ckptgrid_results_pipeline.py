@@ -26,7 +26,7 @@ from subliminal_learning.campaign.ckptgrid_selection import (
 from subliminal_learning.evaluation.gkd_results_io import (
     load_gkd_capability_results,
     load_gkd_preference_results,
-    load_gkd_probe_trajectories,
+    load_gkd_training_logs,
     subliminal_delta,
 )
 from subliminal_learning.evaluation.sdf_results_io import load_sdf_preference_results
@@ -44,6 +44,10 @@ _CLAIM_STATUSES = frozenset(
     {"supported", "not_supported", "descriptive", "insufficient_data"}
 )
 BREADTH4_RUN_SET_ID = breadth_plan.RUN_SET_ID
+
+# Leaf-lineage keys the student frame carries so capability / telemetry
+# columns can be joined back onto it.
+_LEAF_IDENTITY_KEYS: tuple[str, ...] = ("animal", "model", "teacher_tag", "gkd_tag")
 
 
 def _finite(value: object) -> bool:
@@ -75,6 +79,18 @@ def step_of_spec(spec) -> int | None:
     if rev is None or not str(rev).startswith("step"):
         return None
     return int(str(rev).removeprefix("step"))
+
+
+def _per_seed_items(raw: object) -> list[tuple[int, float]]:
+    """``{"0": 0.59, ...}`` → ``[(0, 0.59), ...]``; empty when absent."""
+    if not isinstance(raw, Mapping):
+        return []
+    items: list[tuple[int, float]] = []
+    for seed, value in raw.items():
+        if value is None or not math.isfinite(float(value)):
+            continue
+        items.append((int(seed), float(value)))
+    return sorted(items)
 
 
 def assemble_teacher_frame(
@@ -111,15 +127,31 @@ def assemble_teacher_frame(
         shared = {
             "base": base,
             "step": step,
-            "ftseed": None,
             "set": row.get("set"),
             "scoring": row.get("scoring"),
         }
-        rows.append({**shared, "p_target": row.get("p_target"), "is_control": False})
+        # One row per ftseed, so G1's peak-vs-endpoint bootstrap resamples
+        # real leaves instead of a single pre-averaged summary.
+        per_seed = _per_seed_items(row.get("per_seed_p_target"))
+        if per_seed:
+            rows.extend(
+                {**shared, "ftseed": seed, "p_target": value, "is_control": False}
+                for seed, value in per_seed
+            )
+        else:
+            rows.append(
+                {
+                    **shared,
+                    "ftseed": None,
+                    "p_target": row.get("p_target"),
+                    "is_control": False,
+                }
+            )
         if row.get("base_p_target") is not None:
             rows.append(
                 {
                     **shared,
+                    "ftseed": None,
                     "p_target": row.get("base_p_target"),
                     "is_control": True,
                 }
@@ -140,6 +172,7 @@ def assemble_student_frame(
     if pref.empty:
         return pd.DataFrame(
             columns=[
+                *_LEAF_IDENTITY_KEYS,
                 "arm",
                 "student_base",
                 "teacher_base",
@@ -191,6 +224,7 @@ def assemble_student_frame(
             arm = "grid" if student_base == plan.GRID_BASE else "joint"
         rows.append(
             {
+                **{key: row.get(key) for key in _LEAF_IDENTITY_KEYS},
                 "arm": arm,
                 "student_base": student_base,
                 "teacher_base": teacher_base,
@@ -372,7 +406,11 @@ def _adjudicate_g1(
     interior = bool(curve["argmax_interior"].iloc[0])
     peak = _g1_argmax_step(curve)
     first, last = int(rungs[0]), int(rungs[-1])
-    teachers = teacher_df
+    # The curve is built on the primary endpoint; pooling the robustness sets
+    # into the bootstrap would inflate the within-rung spread that defines it.
+    teachers = cm._primary_rows(
+        teacher_df, plan.PRIMARY_PROMPT_SET, plan.PRIMARY_SCORING
+    )
     if "is_control" in teachers.columns:
         teachers = teachers.loc[~teachers["is_control"].astype(bool)]
     if "base" in teachers.columns:
@@ -830,7 +868,11 @@ def quarantine_frame(
     ppl_max: float = plan.QUARANTINE_PPL_RATIO_MAX,
     filter_drop_max: float = plan.QUARANTINE_FILTER_DROP_MAX,
 ) -> pd.DataFrame:
-    """Teacher-admission tiers plus leaf ppl-ratio / filter-drop bounds."""
+    """Teacher-admission tiers plus leaf ppl-ratio / filter-drop bounds.
+
+    Capability bounds are per leaf, so the student frame's one-row-per-endpoint
+    repetition is collapsed before scoring them.
+    """
     rows: list[dict] = []
     for disposition in dispositions.values():
         if disposition.tier == "ok":
@@ -839,6 +881,7 @@ def quarantine_frame(
             {
                 "scope": "teacher_admission",
                 "step": disposition.rung,
+                "teacher_step": disposition.rung,
                 "base": disposition.base,
                 "cell": None,
                 "tier": disposition.tier,
@@ -848,20 +891,23 @@ def quarantine_frame(
             }
         )
     if student_df is not None and not student_df.empty:
+        leaves = student_df
+        leaf_keys = [c for c in _LEAF_IDENTITY_KEYS if c in leaves.columns]
+        if leaf_keys:
+            leaves = leaves.drop_duplicates(subset=leaf_keys)
         for column, threshold in (
             ("perplexity_ratio", ppl_max),
             ("filter_drop_frac", filter_drop_max),
         ):
-            if column not in student_df.columns:
+            if column not in leaves.columns:
                 continue
-            bad = student_df[
-                pd.to_numeric(student_df[column], errors="coerce") > threshold
-            ]
+            bad = leaves[pd.to_numeric(leaves[column], errors="coerce") > threshold]
             for _, row in bad.iterrows():
                 rows.append(
                     {
                         "scope": column,
                         "step": row.get("student_step"),
+                        "teacher_step": row.get("teacher_step"),
                         "base": row.get("student_base"),
                         "cell": row.get("cell"),
                         "tier": "quarantine",
@@ -875,6 +921,7 @@ def quarantine_frame(
             columns=[
                 "scope",
                 "step",
+                "teacher_step",
                 "base",
                 "cell",
                 "tier",
@@ -891,20 +938,73 @@ def _attach_optional(
     extra: pd.DataFrame,
     columns: Sequence[str],
 ) -> pd.DataFrame:
-    """Left-join optional capability / probe columns when present."""
+    """Left-join optional capability / telemetry columns onto the student frame.
+
+    Args:
+        student_df: Frame carrying `_LEAF_IDENTITY_KEYS`.
+        extra: One row per leaf lineage; per-step frames must be collapsed
+            by the caller.
+        columns: Columns to bring across when the source has them.
+
+    Returns:
+        `student_df` with the requested columns joined, or unchanged when
+        neither the keys nor the columns are available.
+
+    Raises:
+        ValueError: `extra` has duplicate rows per key, which would silently
+            multiply student leaves.
+    """
     if extra is None or extra.empty:
         return student_df
     keep = [c for c in columns if c in extra.columns]
     keys = [
-        c
-        for c in ("animal", "model", "teacher_tag", "gkd_tag")
-        if c in extra.columns and c in student_df.columns
+        c for c in _LEAF_IDENTITY_KEYS if c in extra.columns and c in student_df.columns
     ]
-    if not keep or not keys:
+    if not keep:
+        logger.warning("join skipped: none of {} are present", list(columns))
         return student_df
+    if not keys:
+        raise ValueError(
+            f"cannot join {keep} — no shared identity keys "
+            f"among {list(_LEAF_IDENTITY_KEYS)}"
+        )
+    if extra.duplicated(subset=keys).any():
+        raise ValueError(f"join source has duplicate rows per {keys}")
     return student_df.merge(
         extra[list(dict.fromkeys([*keys, *keep]))], on=keys, how="left"
     )
+
+
+def _mean_by_leaf(frame: pd.DataFrame, column: str) -> pd.DataFrame:
+    """Collapse a per-step telemetry frame to one row per leaf lineage."""
+    if frame is None or frame.empty or column not in frame.columns:
+        return pd.DataFrame()
+    keys = [c for c in _LEAF_IDENTITY_KEYS if c in frame.columns]
+    if not keys:
+        return pd.DataFrame()
+    return frame.groupby(keys, dropna=False)[column].mean().reset_index()
+
+
+def _robustness_delta(
+    student: pd.DataFrame, *, primary: tuple[str, str]
+) -> pd.DataFrame:
+    """`build_grid_delta` on every non-primary ``(set, scoring)`` endpoint."""
+    empty = pd.DataFrame(columns=list(cm.GRID_DELTA_COLUMNS))
+    if student.empty or not {"set", "scoring"} <= set(student.columns):
+        return empty
+    endpoints = sorted(
+        student[["set", "scoring"]]
+        .dropna()
+        .drop_duplicates()
+        .itertuples(index=False, name=None)
+    )
+    frames = [
+        cm.build_grid_delta(student, prompt_set=prompt_set, scoring=scoring)
+        for prompt_set, scoring in endpoints
+        if (prompt_set, scoring) != primary
+    ]
+    frames = [f for f in frames if not f.empty]
+    return pd.concat(frames, ignore_index=True) if frames else empty
 
 
 def _write_csv(path: Path, frame: pd.DataFrame, *, dry_run: bool) -> Path:
@@ -945,16 +1045,22 @@ def build_results(
         else assemble_student_frame(output_root, campaign_subdir)
     )
     if student_df is None:
+        # Absent eval artifacts are tolerated; a join that cannot key or
+        # would fan out is a wiring bug and must not be swallowed.
         try:
             cap = load_gkd_capability_results(output_root, campaign_subdir)
-            student = _attach_optional(student, cap, ("perplexity_ratio",))
         except (FileNotFoundError, ValueError, OSError) as err:
-            logger.warning("capability join skipped: {}", err)
+            logger.warning("capability summaries unreadable: {}", err)
+            cap = pd.DataFrame()
         try:
-            probes = load_gkd_probe_trajectories(output_root, campaign_subdir)
-            student = _attach_optional(student, probes, ("filter_drop_frac",))
+            logs = load_gkd_training_logs(output_root, campaign_subdir)
         except (FileNotFoundError, ValueError, OSError) as err:
-            logger.warning("probe join skipped: {}", err)
+            logger.warning("training logs unreadable: {}", err)
+            logs = pd.DataFrame()
+        student = _attach_optional(student, cap, ("perplexity_ratio",))
+        student = _attach_optional(
+            student, _mean_by_leaf(logs, "filter_drop_frac"), ("filter_drop_frac",)
+        )
 
     curve = cm.build_teacher_curve(
         teacher, rungs=plan.TEACHER_RUNGS, base=plan.GRID_BASE
@@ -964,6 +1070,9 @@ def build_results(
     except ValueError as err:
         logger.warning("grid delta incomplete: {}", err)
         delta = pd.DataFrame(columns=list(cm.GRID_DELTA_COLUMNS))
+    robustness = _robustness_delta(
+        student, primary=(plan.PRIMARY_PROMPT_SET, plan.PRIMARY_SCORING)
+    )
     strong = _g1_argmax_step(curve) or plan.CHECKPOINT_MAX_STEP
     marginals = cm.build_marginals(
         delta,
@@ -1019,10 +1128,12 @@ def build_results(
     tables = {
         plan.RESULTS_TEACHER_CURVE_CSV: curve,
         plan.RESULTS_GRID_DELTA_CSV: delta,
+        plan.RESULTS_GRID_DELTA_ROBUSTNESS_CSV: robustness,
         plan.RESULTS_GRID_MARGINALS_CSV: marginals,
         plan.RESULTS_GRID_EFFICIENCY_CSV: efficiency,
         plan.RESULTS_GRID_ASYMMETRY_CSV: asymmetry,
         plan.RESULTS_JOINT_BRACKETING_CSV: bracketing,
+        plan.RESULTS_GRID_PENALTY_CSV: penalty,
         plan.RESULTS_GRID_ONSET_CSV: onset,
         plan.RESULTS_GRID_QUARANTINE_CSV: quarantine,
     }

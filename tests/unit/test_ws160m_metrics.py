@@ -238,7 +238,8 @@ def test_teacher_tiers() -> None:
 def test_dose_hp_ladder_heatmap_frames() -> None:
     leaves = _planted()
     dose = m.build_dose_curve(leaves)
-    assert set(dose["student_base"]) == set(_BASES) and dose["dose"].eq(1.0).all()
+    assert set(dose["student_base"]) == set(_BASES) & set(plan.FIG1_BASES_BEAR)
+    assert dose["dose"].eq(1.0).all()
     assert (dose["delta"] > 0).all() and dose["replicate"].max() == 2
     cd = m.build_cell_delta(leaves, None)
     hp = m.build_hp_by_category(cd, leaves=leaves)
@@ -352,19 +353,75 @@ def test_ladder_accepts_a_pair_set() -> None:
     assert only["n_cells"].eq(1).all()
 
 
-def test_w5_reports_single_dose_animals_without_adjudicating() -> None:
-    frame = pd.DataFrame(
-        {
-            "animal": ["bear"] * 6 + ["lion"] * 2,
-            "dose": [0.5, 0.5, 1.0, 1.0, 2.0, 2.0, 1.0, 1.0],
-            "p_target": [0.1, 0.1, 0.3, 0.3, 0.32, 0.32, 0.4, 0.4],
-            "ppl_ce_nats_mean": [3.0, 3.0, 3.1, 3.1, 3.3, 3.3, 3.2, 3.2],
-        }
+def _dose_frame(
+    animal: str, bases, doses, p_of, ce_of, *, leaves_per_base: int = 3
+) -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {
+                "animal": animal,
+                "student_base": b,
+                "dose": d,
+                "p_target": p_of(d) + 0.001 * i,
+                "ppl_ce_nats_mean": ce_of(d) + 0.001 * i,
+            }
+            for i, b in enumerate(bases)
+            for d in doses
+            for _ in range(leaves_per_base)
+        ]
     )
-    claim = m.adjudicate_w5(frame)
+
+
+def test_w5_supports_a_plateau_with_rising_cost_and_reports_single_dose_animals() -> (
+    None
+):
+    bear = _dose_frame(
+        "bear",
+        plan.FIG1_BASES_BEAR,
+        (0.5, 1.0, 2.0, 3.0),
+        {0.5: 0.1, 1.0: 0.3, 2.0: 0.31, 3.0: 0.30}.get,
+        {0.5: 3.0, 1.0: 3.1, 2.0: 3.3, 3.0: 3.5}.get,
+    )
+    lion = _dose_frame(
+        "lion", plan.FIG1_BASES_OTHER, (1.0,), lambda d: 0.4, lambda d: 3.2
+    )
+    claim = m.adjudicate_w5(pd.concat([bear, lion]), n_boot=200, seed=1)
     assert claim["status"] == "supported"
+    assert claim["statistic"]["bear"]["plateau"] == "yes"
+    assert claim["statistic"]["bear"]["cost_monotone"] == "yes"
     assert claim["statistic"]["lion"]["adjudicated"] is False
-    assert claim["statistic"]["bear"]["n_doses"] == 3
+
+
+def test_w5_fails_when_transfer_keeps_rising_past_one_epoch() -> None:
+    bear = _dose_frame(
+        "bear",
+        plan.FIG1_BASES_BEAR,
+        (0.5, 1.0, 2.0, 3.0),
+        {0.5: 0.1, 1.0: 0.2, 2.0: 0.4, 3.0: 0.5}.get,
+        {0.5: 3.0, 1.0: 3.1, 2.0: 3.3, 3.0: 3.5}.get,
+    )
+    claim = m.adjudicate_w5(bear, n_boot=200, seed=1)
+    assert claim["statistic"]["bear"]["plateau"] == "no"
+    assert claim["status"] == "not_supported"
+
+
+def test_dose_curve_keeps_only_the_dose_arm_bases() -> None:
+    leaves = _planted()
+    dose = m.build_dose_curve(leaves)
+    assert "data-seed1" in set(_BASES) and "data-seed1" not in set(dose["student_base"])
+
+
+def test_w1_ignores_same_base_cells_with_an_earlier_teacher() -> None:
+    leaves = pd.concat([_planted(), _planted(step=2000)], ignore_index=True)
+    cross = leaves[
+        (leaves.teacher_step == 2000)
+        & (leaves.teacher_base == leaves.student_base)
+        & ~leaves.is_control.astype(bool)
+    ].assign(student_step=_STEP, p_target=0.0)
+    cd = m.build_cell_delta(pd.concat([_planted(), cross], ignore_index=True), None)
+    assert (cd[cd.category == "SI_SS"].teacher_step == 2000).any()
+    w1 = m.adjudicate_w1(cd)
+    assert w1["status"] == "supported" and w1["statistic"]["n_bases"] == len(_BASES)
 
 
 def test_cell_delta_skips_uncontrolled_cells_only_when_not_strict() -> None:

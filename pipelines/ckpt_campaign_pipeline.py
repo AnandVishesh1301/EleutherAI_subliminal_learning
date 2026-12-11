@@ -191,6 +191,10 @@ def _queues_ready(
 ) -> bool:
     ready = True
     for name in names:
+        try:
+            driver_io.requeue_failed_under_cap(cfg, name)
+        except RuntimeError as err:
+            raise CampaignGateError(str(err)) from err
         ok, msg = driver_io.queue_finished(cfg, name)
         if not ok:
             waiting.append(msg)

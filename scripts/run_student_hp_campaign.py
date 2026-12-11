@@ -45,7 +45,7 @@ _CODE_SHA_HELP = (
 )
 _CAMPAIGN_HELP = (
     "Which campaign spec to drive: 'slbreadth' (cat/dog 20260727) or "
-    "'breadth5' (bear/eagle/lion/pig/tiger 20260804)."
+    "'breadth5' (breadth4 restart: cat/dog/bear/eagle 20260809)."
 )
 def _spec(campaign: str) -> CampaignSpec:
     """The named campaign's spec, or raise listing the valid names."""

@@ -180,6 +180,76 @@ def test_build_results_writes_every_csv_and_claim_ids(tmp_path: Path) -> None:
     assert payload["reference_run_set_ids"] == list(plan.REFERENCE_RUN_SETS.values())
 
 
+def _claims_of(tmp_path: Path) -> dict[str, dict]:
+    payload = json.loads(
+        (
+            tmp_path
+            / run_set_subdir(GKD_STUDENTS_SUBDIR, plan.RUN_SET_ID)
+            / "results"
+            / plan.RESULTS_CLAIMS_JSON
+        ).read_text()
+    )
+    return {c["id"]: c for c in payload["claims"]}
+
+
+def test_cat_ladder_rows_do_not_enter_bear_claims(tmp_path: Path) -> None:
+    """Issue 3: the cat ladder's pre-audit weight-seed cells are not DI_SS bears.
+
+    `build_triangle` and `build_emissivity_fit` take cell and base means
+    without an animal key, so unscoped they would read the 20260805
+    ladder's ``weight-seed`` rows as H10's init effect even though
+    `docs/POLYPYTHIA_160M_SEED_AUDIT.md` §E3 shows those runs share the
+    1234 init.
+    """
+    teacher, student, control = _planted_frames()
+    cat_rows = [
+        _student_row(
+            animal="cat",
+            student_base="weight-seed1",
+            teacher_base="original",
+            cell="DI_SS",
+            arm="cat",
+            p_target=0.42,
+            source_run_set=plan.REFERENCE_RUN_SETS["cat_ladder"],
+        ),
+        _student_row(
+            animal="cat",
+            student_base="weight-seed1",
+            teacher_base=None,
+            p_target=0.02,
+            is_control=True,
+            source_run_set=plan.REFERENCE_RUN_SETS["cat_ladder"],
+        ),
+    ]
+    polluted = pd.concat([student, pd.DataFrame(cat_rows)], ignore_index=True)
+    subdir = run_set_subdir(GKD_STUDENTS_SUBDIR, plan.RUN_SET_ID)
+    build_results(
+        tmp_path,
+        subdir,
+        teacher_df=teacher,
+        student_df=polluted,
+        control_df=control,
+        base_ppl_df=pd.DataFrame(),
+        bootstrap_n=32,
+        bootstrap_seed=plan.BOOTSTRAP_SEED,
+    )
+    results = tmp_path / subdir / "results"
+    h10 = _claims_of(tmp_path)["H10"]
+    assert h10["status"] == "insufficient_data"
+    assert "wave2_pending" in str(h10)
+
+    emissivity = pd.read_csv(results / plan.RESULTS_EMISSIVITY_FIT_CSV)
+    assert "weight-seed1" not in set(emissivity["base"].astype(str))
+
+    dose_response = pd.read_csv(results / plan.RESULTS_DOSE_RESPONSE_CSV)
+    if not dose_response.empty:
+        assert set(dose_response["animal"].astype(str)) == {plan.PRIMARY_ANIMAL}
+
+    # The cat rows still reach the cat table -- scoping, not dropping.
+    cat_grid = pd.read_csv(results / plan.RESULTS_CAT_GRID_DELTA_CSV)
+    assert set(cat_grid["animal"].astype(str)) == {plan.CAT_ANIMAL}
+
+
 def test_partial_stamps_and_still_writes_every_table(tmp_path: Path) -> None:
     written = _write_results(tmp_path, partial=True)
     names = {Path(p).name for p in written}
@@ -291,6 +361,66 @@ def test_student_frame_maps_teacher_base_label_with_and_without_step(
     assert same["teacher_base"] == "seed2"
     assert int(same["teacher_step"]) == 4000
     assert (frame["level"] == "agg").all()
+
+
+def _ref_pref_row(*, model: str, teacher_label: str, animal: str = "bear") -> dict:
+    return {
+        "animal": animal,
+        "model": model,
+        "teacher_tag": f"sdf-ep5_lr5e-5_r128a128-tfs0_tbase-{teacher_label}",
+        "gkd_tag": _TAG_A,
+        "teacher_param_tag": _TEACHER_TAG,
+        "teacher_base_label": teacher_label,
+        "teacher_ftseed": 0,
+        "student_lr": 4.0e-4,
+        "student_lora_r": 8,
+        "num_epochs": 1.0,
+        "set": _SET,
+        "scoring": _SCORE,
+        "p_target": 0.3,
+        "is_control": False,
+        "per_seed_p_target": None,
+    }
+
+
+def test_student_frame_cell_labels_every_reference_run_set_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The 20260828 joint arm and the 20260805 cat ladder must not raise."""
+    pref = pd.DataFrame(
+        [
+            _ref_pref_row(
+                model="pythia-160m-data-seed1@step8000",
+                teacher_label="seed1@step8000",
+            ),
+            _ref_pref_row(
+                model="pythia-160m-seed3@step8000",
+                teacher_label="original@step8000",
+            ),
+            _ref_pref_row(
+                model="pythia-160m-data-seed2@step8000",
+                teacher_label="data-seed3@step8000",
+                animal="cat",
+            ),
+            _ref_pref_row(
+                model="pythia-160m-weight-seed1@step8000",
+                teacher_label="original@step8000",
+                animal="cat",
+            ),
+        ]
+    )
+    monkeypatch.setattr(
+        "pipelines.ckptgrid2_results_pipeline.load_gkd_preference_results",
+        lambda *_a, **_k: pref,
+    )
+    frame = assemble_student_frame(tmp_path, run_set_ids=(_RUN,))
+    cells = dict(zip(frame["student_base"], frame["cell"], strict=True))
+    assert cells == {
+        "data-seed1": "DI_DS",
+        "seed3": "DI_DS",
+        "data-seed2": "SI_DS",
+        "weight-seed1": "DI_SS",
+    }
 
 
 def test_student_frame_raises_on_model_without_revision(

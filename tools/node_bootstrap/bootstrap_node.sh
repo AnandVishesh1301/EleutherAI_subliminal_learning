@@ -2,6 +2,7 @@
 # Idempotent A40 fleet node bootstrap (runs ON a vishesh-owned node; secret-free).
 #
 # From soar:  ssh <alias> 'bash -s -- --sha <pushed-sha>' < tools/node_bootstrap/bootstrap_node.sh
+#   (--no-clone instead of --sha: shell files + tools only, before the node's GitHub key exists)
 # Then:       tools/node_bootstrap/push_node_secrets.sh <alias>
 #
 # Installs the soar-identical shell files, uv + nvitop, and a detached consumer
@@ -20,13 +21,15 @@ RUN_LOGS_TARGET="/mnt/ssd-3/soar-subliminal/vishesh/run_logs"
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 
 SHA=""
+NO_CLONE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --sha) SHA="${2:?--sha needs a value}"; shift 2 ;;
+    --no-clone) NO_CLONE=1; shift ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
-[ -n "$SHA" ] || { echo "usage: bootstrap_node.sh --sha <pushed-sha>" >&2; exit 2; }
+[ -n "$SHA" ] || [ "$NO_CLONE" = 1 ] || { echo "usage: bootstrap_node.sh --sha <pushed-sha> | --no-clone" >&2; exit 2; }
 [ "$(id -u)" -ne 0 ] || { echo "refusing: do not run as root" >&2; exit 1; }
 case "$(hostname)" in
   goncalo-temp-1) echo "refusing: goncalo-temp-1 is a shared node (see docs/DUAL_NODE_GONCALO.md)" >&2; exit 1 ;;
@@ -141,6 +144,8 @@ if [ "$(nvitop --version 2>/dev/null | awk '{print $2}')" != "$NVITOP_VERSION" ]
   uv tool install --force "nvitop==$NVITOP_VERSION"
 fi
 log "uv $(uv --version | awk '{print $2}'), nvitop $(nvitop --version | awk '{print $2}')"
+
+[ "$NO_CLONE" = 0 ] || { log "clone skipped (--no-clone); re-run with --sha once GitHub SSH works"; return 0; }
 
 # ── Consumer clone, detached at a pushed sha ──
 if [ ! -d "$CLONE/.git" ]; then

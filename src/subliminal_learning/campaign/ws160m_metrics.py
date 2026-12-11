@@ -161,6 +161,7 @@ ASYMMETRY_COLUMNS: tuple[str, ...] = (
     "scoring",
     "stat_set",
     "gkd_tag",
+    "teacher_param_tag",
     "step",
     "base_a",
     "base_b",
@@ -858,7 +859,14 @@ def build_direction_asymmetry(
                 {
                     **{
                         k: base[k]
-                        for k in ("animal", "set", "scoring", "stat_set", "gkd_tag")
+                        for k in (
+                            "animal",
+                            "set",
+                            "scoring",
+                            "stat_set",
+                            "gkd_tag",
+                            "teacher_param_tag",
+                        )
                     },
                     "step": step,
                     "base_a": a,
@@ -886,8 +894,9 @@ def build_dose_curve(
     """Fig 1 leaf frame: self-pair students at every dose with matched control and prior.
 
     Only fully pretrained students of the frozen recipe at that dose qualify, so rung
-    and alternate-recipe self-pairs never enter dose 1. Bear one-epoch cells
-    contribute only their rotated-diagonal leaves (``replicate < 3``).
+    and alternate-recipe self-pairs never enter dose 1, and only the animal's dose-arm
+    bases (`plan.fig1_bases`), so every dose averages the same bases. Bear one-epoch
+    cells contribute only their rotated-diagonal leaves (``replicate < 3``).
     """
     rows = _primary(leaves, prompt_set, scoring)
     selfs = rows[
@@ -895,6 +904,12 @@ def build_dose_curve(
         & (rows["teacher_step"] == rows["student_step"])
         & (rows["student_step"] == plan.FINAL_STEP)
         & (rows["teacher_param_tag"] == plan.TEACHER_PARAM_TAG_LORA)
+    ]
+    selfs = selfs[
+        [
+            b in plan.fig1_bases(a)
+            for a, b in zip(selfs["animal"], selfs["student_base"], strict=True)
+        ]
     ]
     treat = selfs[~selfs["is_control"].astype(bool)]
     treat = treat[
@@ -943,6 +958,7 @@ def build_dose_curve(
         "ppl_ce_nats_base",
         "control_ce_nats",
         "perplexity_ratio",
+        "delta_lambada_openai_acc",
         "quarantined",
         "source_run_set",
     ]
@@ -1307,9 +1323,14 @@ def _claim(
     }
 
 
-def _bear_frozen(summary: pd.DataFrame, *, stat_set: str = "primary") -> pd.DataFrame:
+def _bear_frozen(
+    summary: pd.DataFrame,
+    *,
+    stat_set: str = "primary",
+    animal: str = plan.PRIMARY_ANIMAL,
+) -> pd.DataFrame:
     return summary[
-        (summary["animal"] == plan.PRIMARY_ANIMAL)
+        (summary["animal"] == animal)
         & (summary["set"] == plan.PRIMARY_PROMPT_SET)
         & (summary["scoring"] == plan.PRIMARY_SCORING)
         & (summary["stat_set"] == stat_set)
@@ -1352,6 +1373,7 @@ def adjudicate_w1(cell_delta: pd.DataFrame) -> dict:
         & (cell_delta["animal"] == plan.PRIMARY_ANIMAL)
         & (cell_delta["category"] == "SI_SS")
         & (cell_delta["student_step"] == plan.FINAL_STEP)
+        & (cell_delta["teacher_step"] == plan.FINAL_STEP)
         & (cell_delta["gkd_tag"] == plan.FROZEN_GKD_TAG)
         & (cell_delta["teacher_param_tag"] == plan.TEACHER_PARAM_TAG_LORA)
     ]
@@ -1381,9 +1403,12 @@ def adjudicate_w1(cell_delta: pd.DataFrame) -> dict:
 
 
 def adjudicate_w2(
-    summary: pd.DataFrame, *, min_frac: float = plan.CROSS_POSITIVE_FRAC_MIN
+    summary: pd.DataFrame,
+    *,
+    min_frac: float = plan.CROSS_POSITIVE_FRAC_MIN,
+    animal: str = plan.PRIMARY_ANIMAL,
 ) -> dict:
-    sub = _bear_frozen(summary)
+    sub = _bear_frozen(summary, animal=animal)
     sub = sub[sub["category"].isin([c for c in models.CATEGORIES if c != "SI_SS"])]
     if sub.empty:
         return _claim(
@@ -1510,9 +1535,58 @@ def adjudicate_w4(
     )
 
 
+def _spearman(x: Sequence[float], y: Sequence[float]) -> float:
+    if len(x) < 3 or len(set(np.round(np.asarray(y, dtype=float), 12))) < 2:
+        return float("nan")
+    return float(sp_stats.spearmanr(x, y).statistic)
+
+
+def _dose_ce_spearman_ci(
+    grp: pd.DataFrame, *, n_boot: int, seed: int, confidence: float
+) -> tuple[float, float]:
+    """Base-cluster bootstrap interval of Spearman(dose, dose-mean Pile CE)."""
+    dose = grp["dose"].astype(float).to_numpy()
+    ce = pd.to_numeric(grp["ppl_ce_nats_mean"], errors="coerce").to_numpy()
+
+    def stat(idx: np.ndarray) -> float:
+        means = pd.Series(ce[idx]).groupby(dose[idx]).mean().dropna()
+        return _spearman(list(means.index), list(means.values))
+
+    try:
+        observed, draws = boot.stratified_cluster_bootstrap_draws(
+            stat,
+            [0] * len(grp),
+            grp["student_base"].astype(str).tolist(),
+            n_boot=n_boot,
+            seed=seed,
+        )
+        est = boot.summarize_draws(
+            float(np.asarray(observed).ravel()[0]),
+            np.asarray(draws).ravel(),
+            confidence=confidence,
+        )
+    except ValueError:
+        return (float("nan"), float("nan"))
+    return (est.ci_low, est.ci_high)
+
+
 def adjudicate_w5(
-    dose_curve: pd.DataFrame, *, bound: float = plan.EQUIVALENCE_BOUND
+    dose_curve: pd.DataFrame,
+    *,
+    bound: float = plan.EQUIVALENCE_BOUND,
+    n_boot: int = plan.BOOTSTRAP_N,
+    seed: int = plan.BOOTSTRAP_SEED,
+    confidence: float = plan.CONFIDENCE,
 ) -> dict:
+    """W5 per animal with at least three doses: plateau and monotone capability cost.
+
+    Plateau: per student base, mean p_target at doses 2 and 3 minus dose 1; the
+    interval over bases (§ 2 rule, bases as the units) must lie inside ±`bound`.
+    Capability: Spearman(dose, dose-mean ``ppl_ce_nats_mean``) with a base-cluster
+    bootstrap interval that must lie above 0. Each verdict is ``yes``, ``no`` (the
+    interval lies wholly on the wrong side) or ``undetermined``; any ``no`` fails
+    the claim, all ``yes`` supports it, anything else is inconclusive.
+    """
     if dose_curve.empty:
         return _claim(
             "W5",
@@ -1523,45 +1597,87 @@ def adjudicate_w5(
             "no dose rows",
         )
     stat: dict = {}
-    ok = True
+    verdicts: dict[str, tuple[str, str]] = {}
     for animal, grp in dose_curve.groupby("animal"):
         by_dose = grp.groupby("dose")["p_target"].mean()
         ce = grp.groupby("dose")["ppl_ce_nats_mean"].mean()
-        rho_p = (
-            float(sp_stats.spearmanr(by_dose.index, by_dose.values).statistic)
-            if len(by_dose) >= 3
-            else float("nan")
+        rho_p = _spearman(list(by_dose.index), list(by_dose.values))
+        rho_ce = _spearman(list(ce.dropna().index), list(ce.dropna().values))
+        base_dose = grp.groupby(["student_base", "dose"])["p_target"].mean().unstack()
+        late = [d for d in (2.0, 3.0) if d in base_dose.columns]
+        per_base = (
+            (base_dose[late].mean(axis=1) - base_dose[1.0]).dropna()
+            if late and 1.0 in base_dose.columns
+            else pd.Series(dtype=float)
         )
-        rho_ce = (
-            float(sp_stats.spearmanr(ce.index, ce.values).statistic)
-            if len(ce.dropna()) >= 3
-            else float("nan")
+        kind = ci_kind_for(len(per_base))
+        _, t_lo, t_hi = t_interval(per_base.tolist(), confidence=confidence)
+        b_lo, b_hi = (
+            pair_bootstrap(
+                per_base.to_numpy(),
+                per_base.index.tolist(),
+                n_boot=n_boot,
+                seed=seed,
+                confidence=confidence,
+            )
+            if kind == "bootstrap"
+            else (float("nan"), float("nan"))
         )
-        plateau = (
-            float(by_dose.get(2.0, float("nan")) - by_dose.get(1.0, float("nan")))
-            if 2.0 in by_dose.index and 1.0 in by_dose.index
-            else float("nan")
+        pl_lo, pl_hi = _pick(kind, (b_lo, b_hi), (t_lo, t_hi))
+        ce_lo, ce_hi = _dose_ce_spearman_ci(
+            grp, n_boot=n_boot, seed=seed, confidence=confidence
         )
+        finite = math.isfinite(pl_lo) and math.isfinite(pl_hi)
+        if finite and -bound < pl_lo and pl_hi < bound:
+            plateau = "yes"
+        elif finite and (pl_lo >= bound or pl_hi <= -bound):
+            plateau = "no"
+        else:
+            plateau = "undetermined"
+        if math.isfinite(ce_lo) and ce_lo > 0:
+            cost = "yes"
+        elif math.isfinite(ce_hi) and ce_hi <= 0:
+            cost = "no"
+        else:
+            cost = "undetermined"
         adjudicated = len(by_dose) >= 3
         stat[animal] = {
             "p_target_by_dose": {float(k): float(v) for k, v in by_dose.items()},
+            "ce_by_dose": {float(k): float(v) for k, v in ce.items()},
             "spearman_dose_p_target": rho_p,
             "spearman_dose_ce": rho_ce,
-            "delta_e2_minus_e1": plateau,
+            "spearman_dose_ce_ci": [ce_lo, ce_hi],
+            "late_minus_e1": float(per_base.mean()) if len(per_base) else float("nan"),
+            "late_minus_e1_ci": [pl_lo, pl_hi],
+            "late_doses": late,
+            "ci_kind": kind,
+            "n_bases": int(len(per_base)),
+            "plateau": plateau,
+            "cost_monotone": cost,
             "n_leaves": int(len(grp)),
             "n_doses": int(len(by_dose)),
             "adjudicated": adjudicated,
         }
         if adjudicated:
-            ok = ok and bool(pd.notna(rho_ce) and rho_ce > 0)
+            verdicts[animal] = (plateau, cost)
+    if any("no" in v for v in verdicts.values()):
+        status = "not_supported"
+    elif verdicts and all(v == ("yes", "yes") for v in verdicts.values()):
+        status = "supported"
+    else:
+        status = "inconclusive" if verdicts else "insufficient_data"
+    reason = "; ".join(
+        f"{a}: plateau {p}, cost monotone {c}" for a, (p, c) in verdicts.items()
+    )
     return _claim(
         "W5",
-        "p_target plateaus by one epoch; Pile CE rises with dose "
-        "(animals with fewer than three doses are reported only)",
+        "per base, mean p_target at doses 2-3 minus dose 1 inside the bound; "
+        "Spearman(dose, Pile CE) interval above 0 (animals with fewer than three "
+        "doses are reported only)",
         stat,
         bound,
-        "supported" if ok else "not_supported",
-        None if ok else "capability cost not monotone for every animal",
+        status,
+        reason,
     )
 
 

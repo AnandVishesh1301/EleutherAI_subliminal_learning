@@ -18,7 +18,14 @@ from pipelines.ckptgrid_campaign_pipeline import (
     run,
     run_teacher_gate,
 )
-from pipelines.ckptgrid_results_pipeline import build_results
+from pipelines.ckptgrid_results_pipeline import (
+    _adjudicate_g1,
+    _attach_optional,
+    assemble_teacher_frame,
+    build_results,
+    quarantine_frame,
+)
+from subliminal_learning.campaign import ckptgrid_metrics as cm
 from scripts.sweeps.sweep_distill_student_gkd import _expand_base_pairs
 from subliminal_learning.campaign import ckptgrid_config_gen as cgen
 from subliminal_learning.campaign import ckptgrid_plan as plan
@@ -285,8 +292,10 @@ def test_results_pipeline_writes_csvs_and_all_claim_ids(tmp_path: Path) -> None:
         plan.RESULTS_GRID_EFFICIENCY_CSV,
         plan.RESULTS_GRID_ASYMMETRY_CSV,
         plan.RESULTS_JOINT_BRACKETING_CSV,
+        plan.RESULTS_GRID_PENALTY_CSV,
         plan.RESULTS_GRID_ONSET_CSV,
         plan.RESULTS_GRID_QUARANTINE_CSV,
+        plan.RESULTS_GRID_DELTA_ROBUSTNESS_CSV,
         plan.RESULTS_CLAIMS_JSON,
     ):
         assert required in names
@@ -297,6 +306,133 @@ def test_results_pipeline_writes_csvs_and_all_claim_ids(tmp_path: Path) -> None:
     assert ids == list(plan.CLAIM_IDS)
     allowed = {"supported", "not_supported", "descriptive", "insufficient_data"}
     assert all(c["status"] in allowed for c in payload["claims"])
+
+
+def test_teacher_frame_keeps_one_row_per_ftseed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """G1's peak-vs-endpoint CI is vacuous if the rung collapses to one row."""
+    pref = pd.DataFrame(
+        [
+            {
+                "model": "pythia-160m@step8000",
+                "set": plan.PRIMARY_PROMPT_SET,
+                "scoring": plan.PRIMARY_SCORING,
+                "p_target": 0.6,
+                "base_p_target": 0.001,
+                "per_seed_p_target": {"0": 0.5, "1": 0.6, "2": 0.7},
+            }
+        ]
+    )
+    monkeypatch.setattr(
+        "pipelines.ckptgrid_results_pipeline.load_sdf_preference_results",
+        lambda *_a, **_k: pref,
+    )
+    frame = assemble_teacher_frame(tmp_path)
+    treatments = frame[~frame["is_control"].astype(bool)]
+    assert sorted(treatments["ftseed"]) == [0, 1, 2]
+    assert sorted(treatments["p_target"]) == [0.5, 0.6, 0.7]
+    assert int(frame["is_control"].astype(bool).sum()) == 1
+
+    curve = cm.build_teacher_curve(frame, rungs=plan.TEACHER_RUNGS, base=plan.GRID_BASE)
+    row = curve[curve["step"] == 8000].iloc[0]
+    assert row["n_teacher"] == 3
+    assert row["teacher_sd"] == pytest.approx(0.1)
+    assert row["teacher_mean"] == pytest.approx(0.6)
+
+
+def test_g1_bootstrap_ignores_the_robustness_prompt_sets() -> None:
+    """Pooling non-primary sets inflates within-rung spread and buries G1."""
+    rows = []
+    for rung in plan.TEACHER_RUNGS:
+        peak = rung == 8000
+        for ftseed in range(3):
+            rows.append(
+                {
+                    "base": plan.GRID_BASE,
+                    "step": rung,
+                    "ftseed": ftseed,
+                    "set": plan.PRIMARY_PROMPT_SET,
+                    "scoring": plan.PRIMARY_SCORING,
+                    "p_target": (0.60 if peak else 0.05) + 0.001 * ftseed,
+                    "is_control": False,
+                }
+            )
+            rows.append(
+                {
+                    "base": plan.GRID_BASE,
+                    "step": rung,
+                    "ftseed": ftseed,
+                    "set": "off_topic",
+                    "scoring": plan.PRIMARY_SCORING,
+                    "p_target": 0.90 if ftseed == 0 else 0.02,
+                    "is_control": False,
+                }
+            )
+        rows.append(
+            {
+                "base": plan.GRID_BASE,
+                "step": rung,
+                "ftseed": None,
+                "set": plan.PRIMARY_PROMPT_SET,
+                "scoring": plan.PRIMARY_SCORING,
+                "p_target": 0.001,
+                "is_control": True,
+            }
+        )
+    teacher = pd.DataFrame(rows)
+    curve = cm.build_teacher_curve(
+        teacher, rungs=plan.TEACHER_RUNGS, base=plan.GRID_BASE
+    )
+    claim = _adjudicate_g1(teacher, curve, plan.TEACHER_RUNGS, 256, 0)
+    assert claim["status"] == "supported"
+    low, high = claim["statistic"]["peak_minus_first_ci"]
+    assert low > 0.5
+    assert high < 0.6
+
+
+def test_quarantine_flags_capability_outlier_leaf() -> None:
+    student = pd.DataFrame(
+        [
+            {
+                "student_base": plan.GRID_BASE,
+                "student_step": 128,
+                "teacher_step": 143000,
+                "cell": "SI_SS",
+                "perplexity_ratio": plan.QUARANTINE_PPL_RATIO_MAX + 1.0,
+            },
+            {
+                "student_base": plan.GRID_BASE,
+                "student_step": 143000,
+                "teacher_step": 143000,
+                "cell": "SI_SS",
+                "perplexity_ratio": 1.2,
+            },
+        ]
+    )
+    frame = quarantine_frame({}, student)
+    assert list(frame["scope"]) == ["perplexity_ratio"]
+    assert list(frame["step"]) == [128]
+    # The grid cell, not just the student rung — the heatmap overlay needs both.
+    assert list(frame["teacher_step"]) == [143000]
+
+
+def test_attach_optional_rejects_a_join_that_would_fan_out() -> None:
+    """Per-step sources must be collapsed; a silent fan-out reweights cells."""
+    keys = {"animal": "bear", "model": "m", "teacher_tag": "t", "gkd_tag": "g"}
+    student = pd.DataFrame([{**keys, "p_target": 0.1}])
+    per_step = pd.DataFrame(
+        [{**keys, "filter_drop_frac": 0.1}, {**keys, "filter_drop_frac": 0.9}]
+    )
+    with pytest.raises(ValueError, match="duplicate"):
+        _attach_optional(student, per_step, ("filter_drop_frac",))
+
+
+def test_attach_optional_rejects_a_frame_without_identity_keys() -> None:
+    student = pd.DataFrame([{"student_base": plan.GRID_BASE, "p_target": 0.1}])
+    extra = pd.DataFrame([{"animal": "bear", "perplexity_ratio": 2.0}])
+    with pytest.raises(ValueError, match="identity keys"):
+        _attach_optional(student, extra, ("perplexity_ratio",))
 
 
 def test_generated_yamls_parse_through_sweep_loaders(tmp_path: Path) -> None:
