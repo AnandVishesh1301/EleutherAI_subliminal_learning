@@ -18,19 +18,23 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 
+from subliminal_learning.config import load_site
+
+_SITE = load_site()
+
 # ---- roots ---------------------------------------------------------------------------
 
-OUTPUT_ROOT = Path("/mnt/ssd-1/soar-subliminal/vishesh/reversal/r2")
-SSD3_STUDENTS = Path(
+OUTPUT_ROOT = _SITE.path("/mnt/ssd-1/soar-subliminal/vishesh/reversal/r2")
+SSD3_STUDENTS = _SITE.path(
     "/mnt/ssd-3/soar-subliminal/vishesh/subliminal_learning/gkd_students"
 )
-SSD3_TEACHERS = Path(
+SSD3_TEACHERS = _SITE.path(
     "/mnt/ssd-3/soar-subliminal/vishesh/subliminal_learning/sdf_teachers"
 )
 OPDLIM1 = SSD3_STUDENTS / "20260914_opdlim1-bear_mixed"
 OPDLIM2 = SSD3_STUDENTS / "20260914_opdlim2-bear_mixed"
 OPDLIM4 = SSD3_STUDENTS / "20260925_opdlim4-bear_mixed"
-TMPLOPD_ROOT = Path("/mnt/ssd-1/soar-subliminal/vishesh/tmplopd")
+TMPLOPD_ROOT = _SITE.path("/mnt/ssd-1/soar-subliminal/vishesh/tmplopd")
 TMPLOPD = TMPLOPD_ROOT / "outputs/gkd_students/20260925_tmplopd-lion_160m"
 TMPLOPD_TEACHERS = (
     TMPLOPD_ROOT
@@ -38,7 +42,7 @@ TMPLOPD_TEACHERS = (
 )
 SOURCE_ROOTS: tuple[Path, ...] = (OPDLIM1, OPDLIM2, OPDLIM4, TMPLOPD)
 
-OPDLIM_POOL = Path(
+OPDLIM_POOL = _SITE.path(
     "/mnt/ssd-3/soar-subliminal/vishesh/subliminal_learning/datasets/gkd_prompts"
     "/pile_prompts_v1"
 )

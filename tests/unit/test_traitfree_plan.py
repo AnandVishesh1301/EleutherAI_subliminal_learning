@@ -133,20 +133,20 @@ def test_staged_source_manifest_rejects_relative_path():
         plan.staged_source_manifest("gkd_students/rs/bear/gseed0")
 
 
-def test_stage_source_manifests_copies_once_and_refuses_drift(tmp_path, monkeypatch):
-    monkeypatch.setattr(plan, "SOURCE_MANIFEST_DIR", tmp_path / "staged")
+def test_stage_source_manifests_copies_once_and_refuses_drift(tmp_path):
+    roots = plan.CampaignRoots(tmp_path / "campaign", plan.ROOTS1.paths_name)
     leaf = tmp_path / "src" / "leaf"
     leaf.mkdir(parents=True)
     (leaf / "train_manifest.json").write_text('{"n_train_steps": 7}')
     cell = SimpleNamespace(source_leaves=(SimpleNamespace(path=str(leaf)),))
     roster = SimpleNamespace(cells=(cell, cell))
-    assert staging.stage_source_manifests(roster) == 1
-    staged = plan.staged_source_manifest(str(leaf))
+    assert staging.stage_source_manifests(roster, roots) == 1
+    staged = roots.staged_source_manifest(str(leaf))
     assert staged.read_text() == '{"n_train_steps": 7}'
-    assert staging.stage_source_manifests(roster) == 1
+    assert staging.stage_source_manifests(roster, roots) == 1
     (leaf / "train_manifest.json").write_text('{"n_train_steps": 8}')
     with pytest.raises(FileExistsError):
-        staging.stage_source_manifests(roster)
+        staging.stage_source_manifests(roster, roots)
     assert staged.read_text() == '{"n_train_steps": 7}'
 
 

@@ -45,6 +45,7 @@ from pipelines.hlopt_campaign_pipeline import (
 )
 from subliminal_learning.campaign import driver_io, xfam2_plan
 from subliminal_learning.campaign import tmplckpt_plan as plan
+from subliminal_learning.config import load_site
 from subliminal_learning.jobqueue import store
 from subliminal_learning.jobqueue.model import Job
 from subliminal_learning.training.run_set import build_run_set_card
@@ -56,13 +57,15 @@ from subliminal_learning.utils.run_io import (
     utc_now_iso,
 )
 
+_SITE = load_site()
+
 HARD_MODULE = "subliminal_learning.campaign.tmplckpt_hard"
 SOFT_MODULE = "subliminal_learning.campaign.tmplckpt_soft"
 RESULTS_MODULE = "pipelines.tmplckpt_results_pipeline"
 RESULTS_EVERY_PASSES = 6
 WAVES_PATH_NAME = "waves.json"
 PENDING_NAME = "pools_pending.json"
-WATCH_DIR = Path("/mnt/ssd-3/soar-subliminal/vishesh/run_logs/tmplckpt_watch")
+WATCH_DIR = _SITE.path("/mnt/ssd-3/soar-subliminal/vishesh/run_logs/tmplckpt_watch")
 # Hard stages that only wave 2 plans (the wave-2 soft leaves carry a wave suffix).
 W2_STAGES: tuple[str, ...] = ("teach2", "copyeval2")
 # The one existing wave-1 queue the driver may still append to (approved pools).

@@ -44,6 +44,7 @@ from subliminal_learning.campaign import hlopt_claims
 from subliminal_learning.campaign import hlopt_plan
 from subliminal_learning.campaign import offpolicy_optparam_plan as tars_plan
 from subliminal_learning.campaign import optparam_plan
+from subliminal_learning.config import load_site
 from subliminal_learning.evaluation.gkd_results_io import parse_gkd_tag
 from subliminal_learning.gkd.layout import GKD_STUDENTS_SUBDIR, OPTIM_SLUGS
 from subliminal_learning.training.run_set import run_set_subdir
@@ -54,7 +55,9 @@ from subliminal_learning.utils.io import (
 )
 from subliminal_learning.utils.run_io import git_sha, utc_now_iso
 
-DEFAULT_OUT_ROOT = Path("/mnt/ssd-1/soar-subliminal/vishesh/blogpost_analysis/e0")
+_SITE = load_site()
+
+DEFAULT_OUT_ROOT = _SITE.path("/mnt/ssd-1/soar-subliminal/vishesh/blogpost_analysis/e0")
 WANDB_ENTITY = "anandvh-university-of-cincinnati"
 WANDB_KEYS = {
     "train/grad_norm": "grad_norm",

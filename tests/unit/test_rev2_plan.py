@@ -154,6 +154,7 @@ def test_move_back_requeues_the_skipped_copy(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(plan, "QUEUE_ROOT", tmp_path)
     monkeypatch.setattr(plan, "ASSIGNMENT_FILE", tmp_path / "assignment.json")
     monkeypatch.setattr(plan, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(plan, "CONTROL_LOG", tmp_path / "logs" / "control.jsonl")
     monkeypatch.setattr(camp, "_ensure_queue", lambda name, host, tier, sha: store.create_queue(
         tmp_path, name, node=host, exist_ok=True))
     monkeypatch.setattr(camp, "_is_done", lambda cell: False)

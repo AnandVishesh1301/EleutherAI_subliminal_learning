@@ -635,6 +635,7 @@ def test_generate_resumes_finished_shards(monkeypatch, tmp_path):
 
     monkeypatch.setattr(plan, "GEN_BATCH", 2)
     monkeypatch.setattr(nums, "SHARD_BATCHES", 2)
+    monkeypatch.setattr(nums.socket, "gethostname", lambda: plan.CLUSTER5)
     texts = _texts(11)
     prompts = [SimpleNamespace(text=t) for t in texts]
     monkeypatch.setattr(nums, "_build_prompts", lambda seed: (None, prompts))

@@ -5,3 +5,12 @@ wandb_dir: <>
 queue_root: <>
 audit_root: <>
 fleet_root: <>
+# Optional (another cluster): map the A40 roots, hosts and clone baked into campaign plan
+# modules (config.load_site / SiteConfig). Absent = the A40 layout. `~` expands per node.
+# site:
+#   nodes: [tars, viki, timon, pumbaa]
+#   home_node: tars
+#   lock_prefix: /dev/shm/<user>-jobq
+#   clone: ~/projects/EleutherAI_subliminal_learning
+#   roots:   # longest A40 prefix wins
+#     /mnt/ssd-3/soar-subliminal/vishesh: /data/<...>/eleutherAI

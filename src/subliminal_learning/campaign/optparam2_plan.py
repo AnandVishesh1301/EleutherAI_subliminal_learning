@@ -21,12 +21,15 @@ from subliminal_learning.campaign import ws160m_plan
 from subliminal_learning.campaign import xfam2_plan
 from subliminal_learning.campaign.config_gen import EVAL_BLOCK
 from subliminal_learning.config import DEFAULT_ADAM_EPSILON
+from subliminal_learning.config import load_site
 from subliminal_learning.gkd.layout import (
     FREEZE_BY_TAG,
     GKD_STUDENTS_SUBDIR,
     LORA_TARGET_TAGS,
     optim_slug,
 )
+
+_SITE = load_site()
 
 CAMPAIGN = "optparam2"
 OWNER = "vishesh"
@@ -37,7 +40,7 @@ MODEL_SIZE = "160m"
 
 # ---- roots (every root on ssd-1) -----------------------------------------------------
 
-CAMPAIGN_ROOT = Path("/mnt/ssd-1/soar-subliminal/vishesh/optparam2")
+CAMPAIGN_ROOT = _SITE.path("/mnt/ssd-1/soar-subliminal/vishesh/optparam2")
 CONFIG_DIR = CAMPAIGN_ROOT / "config"
 PATHS_CONFIG_PATH = CONFIG_DIR / "paths_optparam2.yaml"
 GENERATED_DIR = CONFIG_DIR / "generated"
@@ -76,8 +79,8 @@ HUB_REVISIONS: tuple[tuple[str, str], ...] = (
     ("EleutherAI/pythia-160m-data-seed1", "step143000"),
 )
 SOURCE_HUB_CACHES: tuple[Path, ...] = (
-    Path("/mnt/ssd-1/soar-subliminal/vishesh/traitfree_controls/hf/hub"),
-    Path("/mnt/ssd-3/soar-subliminal/vishesh/huggingface/hub"),
+    _SITE.path("/mnt/ssd-1/soar-subliminal/vishesh/traitfree_controls/hf/hub"),
+    _SITE.path("/mnt/ssd-3/soar-subliminal/vishesh/huggingface/hub"),
 )
 SOURCE_HF_DATASETS = hlopt_plan.SOURCE_HF_DATASETS
 SOURCE_HF_HUB = hlopt_plan.SOURCE_HF_HUB
@@ -92,11 +95,11 @@ PROMPT_POOL_FILES: tuple[str, ...] = (
     "rejected_prompts.jsonl",
 )
 SOURCE_PROMPT_POOL = (
-    Path("/mnt/ssd-1/soar-subliminal/vishesh/traitfree_controls/datasets")
+    _SITE.path("/mnt/ssd-1/soar-subliminal/vishesh/traitfree_controls/datasets")
     / PROMPT_POOL_DIR
 )
 REFERENCE_PROMPT_POOL = (
-    Path("/mnt/ssd-3/soar-subliminal/vishesh/subliminal_learning/datasets")
+    _SITE.path("/mnt/ssd-3/soar-subliminal/vishesh/subliminal_learning/datasets")
     / PROMPT_POOL_DIR
 )
 N_POOL_PROMPTS = 20_000
@@ -127,13 +130,13 @@ PLACEBO_PARAM_TAG: MappingProxyType[str, str] = MappingProxyType(
 )
 SOURCE_TEACHER_ROOT: MappingProxyType[str, Path] = MappingProxyType(
     {
-        "20260916_ws160m-main_160m": Path(
+        "20260916_ws160m-main_160m": _SITE.path(
             "/mnt/ssd-3/soar-subliminal/vishesh/subliminal_learning"
         ),
-        "20260918_ws160m2-matrix_160m": Path(
+        "20260918_ws160m2-matrix_160m": _SITE.path(
             "/mnt/ssd-3/soar-subliminal/vishesh/subliminal_learning"
         ),
-        PLACEBO_RUN_SET: Path(
+        PLACEBO_RUN_SET: _SITE.path(
             "/mnt/ssd-1/soar-subliminal/vishesh/traitfree_controls/outputs"
         ),
     }
@@ -381,7 +384,7 @@ G7_MIN_AGREE = 16
 SOAR = xfam2_plan.SOAR
 CLUSTER3 = xfam2_plan.CLUSTER3
 CLUSTER4 = xfam2_plan.CLUSTER4
-HOME_NODE = SOAR
+HOME_NODE = _SITE.home_node or SOAR
 HOSTS: tuple[str, ...] = (CLUSTER3, CLUSTER4)
 HOST_TAG: MappingProxyType[str, str] = MappingProxyType(
     {CLUSTER3: "cluster3", CLUSTER4: "cluster4", SOAR: "soar"}
@@ -689,7 +692,7 @@ def gpu_policy_json2(host: str) -> dict:
 CAMPAIGN3 = "optparam3"
 PREREG3_PATH = "docs/PREREG_OPTPARAM3.md"
 RUN_SET_ID3 = "20261010_optparam3_160m"
-CAMPAIGN_ROOT3 = Path("/mnt/ssd-2/soar-subliminal/vishesh/optparam3")
+CAMPAIGN_ROOT3 = _SITE.path("/mnt/ssd-2/soar-subliminal/vishesh/optparam3")
 CONFIG_DIR3 = CAMPAIGN_ROOT3 / "config"
 PATHS3_CONFIG_PATH = CONFIG_DIR3 / "paths_optparam3.yaml"
 GENERATED_DIR3 = CONFIG_DIR3 / "generated"
@@ -757,10 +760,10 @@ PLACEBO_CKPT_RUN_SET = "20260929_traitfree-checkpoints_mixed"
 SOURCE_TEACHER_ROOT3: MappingProxyType[str, Path] = MappingProxyType(
     {
         **SOURCE_TEACHER_ROOT,
-        TREATMENT_CKPT_RUN_SET: Path(
+        TREATMENT_CKPT_RUN_SET: _SITE.path(
             "/mnt/ssd-3/soar-subliminal/vishesh/subliminal_learning"
         ),
-        PLACEBO_CKPT_RUN_SET: Path(
+        PLACEBO_CKPT_RUN_SET: _SITE.path(
             "/mnt/ssd-1/soar-subliminal/vishesh/traitfree_controls/outputs"
         ),
     }

@@ -18,9 +18,12 @@ from types import MappingProxyType
 from subliminal_learning.campaign import hlopt_plan
 from subliminal_learning.campaign import optparam2_plan
 from subliminal_learning.campaign import xfam2_plan
+from subliminal_learning.config import load_site
+
+_SITE = load_site()
 
 CAMPAIGN = "rev1"
-ROOT = Path("/mnt/ssd-1/soar-subliminal/vishesh/reversal")
+ROOT = _SITE.path("/mnt/ssd-1/soar-subliminal/vishesh/reversal")
 QUEUE_ROOT = ROOT / "queue"
 INPUTS_DIR = ROOT / "inputs"
 HF_ROOT = ROOT / "hf"
@@ -46,7 +49,7 @@ TREAT, CTRL, BASE = KINDS
 REV_POOL_NAME = "pile_prompts_rev1"
 REV_POOL_DIR = DATASETS_DIR / "gkd_prompts" / REV_POOL_NAME
 PROBE_PPL_PATH = REV_POOL_DIR / "heldout_ppl.jsonl"
-V1_POOL_DIR = Path(
+V1_POOL_DIR = _SITE.path(
     "/mnt/ssd-3/soar-subliminal/vishesh/subliminal_learning/datasets/gkd_prompts"
     "/pile_prompts_v1"
 )
@@ -62,7 +65,7 @@ HUB_REVISIONS: tuple[tuple[str, str], ...] = (
 SOURCE_HUB_CACHES: tuple[Path, ...] = (
     hlopt_plan.CAMPAIGN_ROOT / "hf" / "hub",
     optparam2_plan.CAMPAIGN_ROOT / "hf" / "hub",
-    Path("/mnt/ssd-3/soar-subliminal/vishesh/huggingface/hub"),
+    _SITE.path("/mnt/ssd-3/soar-subliminal/vishesh/huggingface/hub"),
 )
 HARD_BASE_TOKEN = hlopt_plan.BASE_MODEL
 SOFT_BASE_TOKEN = "pythia-160m@step143000"
@@ -236,7 +239,7 @@ GONCALO = xfam2_plan.GONCALO
 CLUSTER3 = xfam2_plan.CLUSTER3
 CLUSTER4 = xfam2_plan.CLUSTER4
 CLUSTER5 = xfam2_plan.CLUSTER5
-HOME_NODE = xfam2_plan.HOME_NODE
+HOME_NODE = _SITE.home_node or xfam2_plan.HOME_NODE
 CLONE_ROOT = xfam2_plan.CLONE_ROOT
 LOCK_PREFIX = xfam2_plan.LOCK_PREFIX
 HOST_SHORT: MappingProxyType[str, str] = MappingProxyType(
