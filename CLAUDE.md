@@ -25,14 +25,14 @@ Start here to get oriented or set up; go to ARCHITECTURE.md for depth.
 
 Documents this repo. Covers teacher finetuning, evaluation, student distillation, as well as a number of analysis pipelines. 
 
-## CLOUD_ARCHITECTURE.md — the paper repo (`~/subliminal-learning`, arXiv:2507.14805)
+## CLOUD_ARCHITECTURE.md — the paper repo (`reference_repos/shared/subliminal-learning`, arXiv:2507.14805)
 
 Reference implementation from original subliminal learning work. Covers: the
 generate → finetune → evaluate pipeline and config-as-code; system-prompt vs.
 fine-tuned teacher; seed conventions and the LoRA hyperparameters this repo ports;
 the SkyPilot/RunPod path; known bugs.
 
-## BLANK_ARCHITECTURE.md — the SVD follow-up (`~/steering-vector-distillation`, arXiv:2606.00995)
+## BLANK_ARCHITECTURE.md — the SVD follow-up (`reference_repos/shared/steering-vector-distillation`, arXiv:2606.00995)
 
 Blank et al., *Subliminal Learning Is Steering Vector Distillation* — the mechanistic
 "why SL works" follow-up on Qwen2.5-7B: `v_teacher`/`v_student` extraction, residual-stream
@@ -145,7 +145,11 @@ are machine-local. Summarize important repo changes in ARCHITECTURE.md.
 - "Where are the paper PDFs / md summaries / local reference clones?" →
   **`.claude/rules/project-guidelines.md`** § *Papers and in-repo notes* /
   *Reference code* (md for prose; PDF for figures/appendices;
-  `papers/rep_similarity/` for CKA / SVCCA / minibatch CKA / grounding).
+  `papers/rep_similarity/` for CKA / SVCCA / minibatch CKA / grounding). Reference clones
+  live in one folder shared with the diffusion repo, `~/projects/reference_repos/`, reached
+  as `reference_repos/` (link, git-excluded); this project uses `reference_repos/shared/`
+  (Cloud, Schrodi, Blank). Pins, licenses and citing files: `reference_repos/MANIFEST.tsv`;
+  re-create with `reference_repos/restore.sh`.
 - "What do the PolyPythia 160M seed/ablation repos *actually* contain (ws step0
  defect, valid data-order family), and which corrected weight-seed runs (Pile +
  DCLM, local checkpoints) exist and how do they pair?" →
