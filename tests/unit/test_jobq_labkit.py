@@ -1,0 +1,351 @@
+"""LabKit backend of jobq: identity, batch specs, supervisor decisions, same-host sweeps,
+cell environment, memory headroom and home-path aliases (vendored with jobq)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import socket
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from subliminal_learning.jobqueue import labkit, store
+from subliminal_learning.jobqueue.gpu import GpuManager, GpuSlot
+from subliminal_learning.jobqueue.model import Job
+from subliminal_learning.jobqueue.paths import localize
+from subliminal_learning.jobqueue.worker import (
+    ElasticRun,
+    _drop_env,
+    run_pool,
+)
+
+# LabKit's own run-set id rule (labkit domain/runset.py RUN_SET_ID_RE).
+LAB_RUN_SET_ID = re.compile(r"^\d{8}_[a-z0-9][a-z0-9-]*(?:_[a-z0-9][a-z0-9.-]*)*$")
+HOST = socket.gethostname()
+
+
+def _lab_env(**over) -> dict[str, str]:
+    env = {
+        "LAB_NODE": "tars", "LAB_RUN_SET_ID": "20261211_jobq-camp_b0001",
+        "LAB_CELL_ID": "slot-0", "LAB_ATTEMPT": "1", "LAB_JOBKEY": "pool.slot-0",
+        "LAB_UV_LOCK_SHA256": "ab" * 32,
+        "CUDA_VISIBLE_DEVICES": "4", "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
+    }
+    env.update(over)
+    return env
+
+
+def _cfg(tmp_path: Path, **over) -> labkit.LabkitConfig:
+    kw = {
+        "root": tmp_path, "name": "camp", "repo": tmp_path / "repo",
+        "code_sha": "a" * 40, "project": "demo", "policy_template": tmp_path / "t.json",
+        "nodes": ("tars", "viki"), "workers_per_gpu": 4, "max_gpus": 3,
+        "max_pending_pools": 2,
+    }
+    kw.update(over)
+    return labkit.LabkitConfig(**kw)
+
+
+def _claim(root: Path, key: str, node: str, host: str, pid: int) -> Job:
+    store.create_queue(root, "q", exist_ok=True)
+    job = Job(key, "true")
+    store.append_jobs(root, "q", [job])
+    claimed = store.claim_next(root, "q", node, pid)
+    owner = root / "q" / "claims" / claimed.jobkey / "owner.json"
+    body = json.loads(owner.read_text())
+    body["host"] = host
+    owner.write_text(json.dumps(body))
+    return claimed
+
+
+def _dead_pid() -> int:
+    proc = subprocess.Popen(["true"])
+    proc.wait()
+    return proc.pid
+
+
+# ------------------------- identity / allocation -------------------------
+
+
+def test_identity_is_unique_per_incarnation_and_path_safe():
+    assert labkit.labkit_identity(_lab_env()) == "lk-tars-20261211_jobq-camp_b0001-slot-0-a1"
+    assert labkit.labkit_identity(_lab_env(LAB_ATTEMPT="2")).endswith("-a2")
+    assert "/" not in labkit.labkit_identity(_lab_env(LAB_CELL_ID="a/b c"))
+    with pytest.raises(RuntimeError, match="LAB_NODE"):
+        labkit.labkit_identity(_lab_env(LAB_NODE=""))
+
+
+def test_prepare_pool_writes_policy_record_and_limits(tmp_path):
+    tpl = tmp_path / "t.json"
+    tpl.write_text(json.dumps({"gpus": [0, 1], "cap_per_gpu": 4, "free_mem_mib": 9}))
+    node, limits = labkit.prepare_pool(
+        tmp_path, "camp", tpl, idle_exit_s=60, max_life_s=0, env=_lab_env()
+    )
+    policy = json.loads((tmp_path / f"gpu_policy.{node}.json").read_text())
+    assert policy["gpus"] == [4] and policy["cap_per_gpu"] == 4
+    assert limits.claim_until == float("inf") and limits.watch_parent
+    assert limits.steal_host == HOST and "LAB_*" in limits.cell_env_drop
+    assert limits.venv_lock_sha256 == "ab" * 32
+    rec = labkit.pool_records(tmp_path, "camp")[node]
+    assert rec["lab_jobkey"] == "pool.slot-0" and rec["lab_attempt"] == 1 and rec["gpus"] == [4]
+
+
+# ------------------------- batch specs -------------------------
+
+
+def test_pool_batch_spec_never_states_gpu_memory_unless_sharing(tmp_path):
+    cfg = _cfg(tmp_path)
+    rid = labkit.batch_run_set_id(cfg, 7, "20261211")
+    assert rid == "20261211_jobq-camp_b0007" and LAB_RUN_SET_ID.match(rid)
+    spec = labkit.batch_spec(cfg, rid, 3)
+    stage = spec["stages"][0]
+    assert stage["module"] == "scripts.jobq_labkit_pool" and stage["grid"] == {"slot": [0, 1, 2]}
+    assert stage["requirements"] == {"gpus": 1, "cpus": 4, "nodes": ["tars", "viki"]}
+    assert stage["params"]["workers"] == 4 and stage["params"]["mode"] == "pool"
+    shared = labkit.batch_spec(_cfg(tmp_path, share_mem_gb=20.0), rid, 1)
+    assert shared["stages"][0]["requirements"]["gpu_mem_gb"] == 20.0
+
+
+def test_sweep_batch_is_one_cpu_cell_on_that_host(tmp_path):
+    spec = labkit.batch_spec(_cfg(tmp_path), "20261211_jobq-camp_b0002", 1, sweep_host="viki")
+    stage = spec["stages"][0]
+    assert stage["requirements"] == {"gpus": 0, "cpus": 1, "nodes": ["viki"]}
+    assert stage["params"]["mode"] == "sweep" and "grid" not in stage
+
+
+def test_smoke_batch_ids_carry_the_smoke_marker(tmp_path):
+    rid = labkit.batch_run_set_id(_cfg(tmp_path, smoke=True, name="My_Camp"), 1, "20261211")
+    assert rid == "20261211_jobq-my-camp_b0001_smoke" and LAB_RUN_SET_ID.match(rid)
+
+
+def test_root_and_template_are_written_home_relative(tmp_path):
+    cfg = _cfg(tmp_path, root=Path.home() / "jobq" / "x", policy_template=Path.home() / "t.json")
+    params = labkit.batch_spec(cfg, "20261211_jobq-camp_b0001", 1)["stages"][0]["params"]
+    assert params["root"] == "~/jobq/x" and params["policy_template"] == "~/t.json"
+
+
+# ------------------------- supervisor decisions -------------------------
+
+
+@pytest.mark.parametrize(
+    "rows,unpinned,paused,crashing,expected",
+    [
+        ([], 9, False, False, (2, "pending-pool limit")),
+        ([{"state": "running"}] * 2, 9, False, False, (1, "")),
+        ([{"state": "running"}] * 2, 20, False, False, (1, "GPU budget")),
+        ([{"state": "pending"}] * 2, 20, False, False, (0, "pending-pool limit")),
+        ([], 4, False, False, (1, "")),
+        ([], 0, False, False, (0, "")),
+        ([], 9, True, False, (0, "paused")),
+        ([], 9, False, True, (0, "crash-loop")),
+    ],
+)
+def test_plan_pass(tmp_path, rows, unpinned, paused, crashing, expected):
+    plan = labkit.plan_pass(_cfg(tmp_path), rows, unpinned, paused, crashing)
+    assert (plan.pools, plan.reason) == expected
+
+
+def test_dead_identities():
+    records = {
+        "live": {"lab_run_set_id": "b1", "lab_jobkey": "pool.slot-0", "lab_attempt": 1},
+        "retried": {"lab_run_set_id": "b1", "lab_jobkey": "pool.slot-1", "lab_attempt": 1},
+        "gone": {"lab_run_set_id": "b0", "lab_jobkey": "pool.slot-0", "lab_attempt": 1},
+        "ended": {"lab_run_set_id": "b0", "ended_utc": "x"},
+        "unseen": {"lab_run_set_id": "b1", "lab_jobkey": "pool.slot-9", "lab_attempt": 1},
+    }
+    # LabKit's row "attempt" counts finished attempts: attempt 1 runs while it shows 0.
+    rows = {"b1": [
+        {"job": "pool.slot-0", "state": "running", "attempt": 0},
+        {"job": "pool.slot-1", "state": "running", "attempt": 1},
+    ]}
+    assert sorted(labkit.dead_identities(records, rows, {"b1"})) == ["gone", "retried"]
+
+
+def test_crash_loop_needs_three_recent_failures():
+    now = time.time()
+    fail = {"epoch": now, "state": "failed"}
+    assert labkit.crash_loop([fail] * 3, now)
+    assert not labkit.crash_loop([fail, fail], now)
+    assert not labkit.crash_loop([fail, {"epoch": now, "state": "done"}, fail], now)
+    assert not labkit.crash_loop([{**fail, "epoch": now - 7200}] * 3, now)
+
+
+def test_supervise_once_submits_and_sweeps_its_own_host(tmp_path):
+    cfg = _cfg(tmp_path)
+    store.create_queue(tmp_path, "work")
+    store.append_jobs(tmp_path, "work", [Job(f"j{i}", "true") for i in range(5)])
+    dead = _claim(tmp_path, "held", "lk-dead", HOST, _dead_pid())
+    labkit.write_pool_record(
+        tmp_path, "camp", "lk-dead", host=HOST, lab_run_set_id="old", lab_jobkey="pool.slot-0",
+        lab_attempt=1, ended_utc=None,
+    )
+    calls = []
+
+    def fake_run(argv, **kw):
+        calls.append(argv)
+        if argv[1] == "submit":
+            spec = Path(argv[2]).read_text()
+            rid = re.search(r"run_set_id: (\S+)", spec).group(1)
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"run_set_id": rid}), "")
+        return subprocess.CompletedProcess(argv, 0, "[]", "")
+
+    state = labkit.supervise_once(cfg, run=fake_run)
+    assert state["swept_claims"] == 1 and state["dead_identities"] == ["lk-dead"]
+    assert store.job_state(tmp_path, "q", dead) == store.PENDING
+    assert len(state["submitted"]) == 1 and state["batches"][0]["slots"] == 2
+    submit = next(a for a in calls if a[1] == "submit")
+    assert submit[-2:] == ["--code-sha", "a" * 40] and "--no-tests" in submit
+    assert (tmp_path / "repo" / ".lab_specs").is_dir()
+
+
+def test_supervise_once_skips_when_labkit_is_unreadable(tmp_path):
+    sdir = labkit.state_dir(tmp_path, "camp")
+    sdir.mkdir(parents=True)
+    (sdir / "supervisor.json").write_text(json.dumps({"batches": [{"run_set_id": "b1", "kind": "pool"}]}))
+
+    def failing(argv, **kw):
+        return subprocess.CompletedProcess(argv, 1, "", "boom")
+
+    assert labkit.supervise_once(_cfg(tmp_path), run=failing) is None
+
+
+# ------------------------- same-host sweep -------------------------
+
+
+def test_steal_stale_host_only_dead_labkit_claims_of_this_host(tmp_path):
+    gone = _claim(tmp_path, "gone", "lk-a", HOST, _dead_pid())
+    alive = _claim(tmp_path, "alive", "lk-b", HOST, os.getpid())
+    other = _claim(tmp_path, "other", "lk-c", "elsewhere", _dead_pid())
+    bare = _claim(tmp_path, "bare", HOST, HOST, _dead_pid())
+    assert store.steal_stale_host(tmp_path, "q", HOST) == [gone.jobkey]
+    for job, state in ((alive, store.RUNNING), (other, store.RUNNING), (bare, store.RUNNING)):
+        assert store.job_state(tmp_path, "q", job) == state
+
+
+def test_claims_record_their_host(tmp_path):
+    store.create_queue(tmp_path, "q")
+    store.append_jobs(tmp_path, "q", [Job("a", "true")])
+    job = store.claim_next(tmp_path, "q", "lk-x", 1)
+    owner = json.loads((tmp_path / "q" / "claims" / job.jobkey / "owner.json").read_text())
+    assert owner["host"] == HOST and owner["node"] == "lk-x"
+
+
+def test_run_cell_sweep_mode_releases_dead_claims(tmp_path):
+    gone = _claim(tmp_path, "gone", "lk-a", HOST, _dead_pid())
+    out = labkit.run_cell({"params": {"root": str(tmp_path), "name": "camp", "mode": "sweep"}})
+    assert out.reason == "sweep" and store.job_state(tmp_path, "q", gone) == store.PENDING
+
+
+# ------------------------- cell environment -------------------------
+
+
+class _FakeGpu:
+    def acquire(self, mem_mib, *, slots=1, cap_per_gpu=None, cap_group=None):
+        return GpuSlot(gpu=3, slot=0)
+
+    def env(self):
+        return {"OMP_NUM_THREADS": "1"}
+
+    def default_mem_mib(self):
+        return 1
+
+
+def test_drop_env_exact_and_prefix():
+    env = {"PYTHONPATH": "x", "LAB_A": "1", "LAB_B": "2", "LABX": "3", "PATH": "p"}
+    assert _drop_env(env, ("PYTHONPATH", "LAB_*")) == {"LABX": "3", "PATH": "p"}
+
+
+def _env_cell(tmp_path: Path, lock: bytes) -> Path:
+    cwd = tmp_path / "pin"
+    cwd.mkdir()
+    (cwd / "uv.lock").write_bytes(lock)
+    store.create_queue(tmp_path, "q", defaults={"cwd": str(cwd)})
+    store.append_jobs(tmp_path, "q", [Job("e", f"env > {tmp_path / 'env.txt'}")])
+    return cwd
+
+
+def test_elastic_cell_env_drops_pool_vars_and_uses_pool_venv(tmp_path, monkeypatch):
+    _env_cell(tmp_path, b"lock-1")
+    monkeypatch.setenv("LAB_RUN_SET_ID", "x")
+    monkeypatch.setenv("PYTHONPATH", "/pool/pin")
+    limits = ElasticRun(
+        claim_until=time.time() + 3600, idle_exit_s=0.3, cell_env_drop=("PYTHONPATH", "LAB_*"),
+        venv=tmp_path / "venv", venv_lock_sha256=hashlib.sha256(b"lock-1").hexdigest(),
+    )
+    run_pool(tmp_path, gpu=_FakeGpu(), hostname="lk-h", poll_s=0.01, gpu_wait_s=0.01, elastic=limits)
+    env = dict(line.split("=", 1) for line in (tmp_path / "env.txt").read_text().splitlines() if "=" in line)
+    assert "LAB_RUN_SET_ID" not in env and "PYTHONPATH" not in env
+    assert env["UV_PROJECT_ENVIRONMENT"] == str(tmp_path / "venv") and env["UV_NO_SYNC"] == "1"
+    assert env["OMP_NUM_THREADS"] == "1" and env["CUDA_VISIBLE_DEVICES"] == "3"
+
+
+def test_elastic_cell_with_another_uv_lock_fails_loudly(tmp_path):
+    _env_cell(tmp_path, b"lock-2")
+    limits = ElasticRun(
+        claim_until=time.time() + 3600, idle_exit_s=0.3,
+        venv=tmp_path / "venv", venv_lock_sha256=hashlib.sha256(b"lock-1").hexdigest(),
+    )
+    run_pool(tmp_path, gpu=_FakeGpu(), hostname="lk-h", poll_s=0.01, gpu_wait_s=0.01, elastic=limits)
+    (res,) = store.load_results(tmp_path, "q")
+    assert res["rc"] == 2 and not (tmp_path / "env.txt").exists()
+    assert "differs from the pool's environment" in Path(res["log"]).read_text()
+
+
+# ------------------------- memory headroom -------------------------
+
+
+def test_headroom_is_added_to_every_admission(tmp_path):
+    (tmp_path / f"gpu_policy.{HOST}.json").write_text(
+        json.dumps({"gpus": [0], "cap_per_gpu": 4, "free_mem_mib": 1, "headroom_mib": 8192})
+    )
+    free = {0: 10000}
+    gm = GpuManager(
+        tmp_path, HOST, lock_prefix=str(tmp_path / "locks" / "p"),
+        mem_query=lambda: dict(free), mem_interval_s=0.0,
+    )
+    (tmp_path / "locks").mkdir()
+    assert gm.acquire(2000) is None
+    slot = gm.acquire(1500)
+    assert slot is not None and slot.gpu == 0
+    slot.release()
+
+
+# ------------------------- home-path aliases -------------------------
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("cd /home/u/projects/r && python x.py", "cd /home2/u/projects/r && python x.py"),
+        ("/home/u/a/src:/home/u/a", "/home2/u/a/src:/home2/u/a"),
+        ("--config=/home/u/c.yaml", "--config=/home2/u/c.yaml"),
+        ("/home/u", "/home2/u"),
+        ("/data/home/u/x /home/user2/x", "/data/home/u/x /home/user2/x"),
+    ],
+)
+def test_localize_rewrites_only_whole_home_prefixes(text, expected):
+    assert localize(text, ["/home/u", "/home2/u"], "/home2/u") == expected
+
+
+def test_localize_is_identity_on_the_home_node():
+    assert localize("/home/u/x", ["/home/u", "/home2/u"], "/home/u") == "/home/u/x"
+
+
+def test_pool_rewrites_cells_with_policy_home_aliases(tmp_path):
+    out = tmp_path / "out.txt"
+    (tmp_path / "gpu_policy.lk-h.json").write_text(json.dumps({
+        "gpus": [0], "cap_per_gpu": 1, "free_mem_mib": 1,
+        "home_aliases": ["/nowhere/u", str(Path.home())],
+    }))
+    store.create_queue(tmp_path, "q")
+    store.append_jobs(tmp_path, "q", [Job("p", f"echo /nowhere/u/x > {out}")])
+    run_pool(
+        tmp_path, gpu=_FakeGpu(), hostname="lk-h", poll_s=0.01, gpu_wait_s=0.01,
+        elastic=ElasticRun(claim_until=time.time() + 3600, idle_exit_s=0.3),
+    )
+    assert out.read_text().strip() == f"{Path.home()}/x"

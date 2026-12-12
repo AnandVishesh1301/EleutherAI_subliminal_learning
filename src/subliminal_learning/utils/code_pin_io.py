@@ -272,7 +272,7 @@ def resolve_campaign_pin(
         ValueError: No sha can be chosen, or requested advance is not allowed.
     """
     repo_root = Path(repo_root).resolve()
-    card_sha = _card_git_sha(run_set_root)
+    card_sha = card_git_sha(run_set_root)
     if card_sha:
         card_full = resolve_commit_sha(repo_root, str(card_sha))
         if requested_sha:
@@ -296,7 +296,8 @@ def resolve_campaign_pin(
     return ensure_code_pin(repo_root, target)
 
 
-def _card_git_sha(run_set_root: Path) -> str | None:
+def card_git_sha(run_set_root: Path) -> str | None:
+    """The campaign pin recorded in ``run_set.json``, or None."""
     path = Path(run_set_root) / _RUN_SET_JSON
     if not path.is_file():
         return None

@@ -12,6 +12,7 @@ from typing import Any
 
 from subliminal_learning.fleet.ledger import (
     CAMPAIGN_DONE,
+    EXECUTOR_LABKIT,
     EXECUTOR_SLURM,
     RUNNING,
     Card,
@@ -20,7 +21,7 @@ from subliminal_learning.fleet.ledger import (
     ledger_from_dict,
     ledger_to_dict,
 )
-from subliminal_learning.jobqueue import slurm, store
+from subliminal_learning.jobqueue import labkit, slurm, store
 from subliminal_learning.utils.io import atomic_write_json
 
 LEDGER_FILE = "ledger.json"
@@ -121,6 +122,24 @@ def slurm_details(ledger: Ledger) -> dict[str, str]:
             else sum(len(slurm.live_pool_nodes(r, name, jobs)) for r in roots)
         )
         paused = any(slurm.paused_path(r, name).exists() for r in roots)
+        out[name] = f" pools={live}" + (" PAUSED" if paused else "")
+    out.update(labkit_details(ledger))
+    return out
+
+
+def labkit_details(ledger: Ledger) -> dict[str, str]:
+    """`` pools=<live> [PAUSED]`` per live labkit campaign (pool records; no lab call)."""
+    out = {}
+    for name, camp in ledger.campaigns.items():
+        if camp.status == CAMPAIGN_DONE or camp.card.executor != EXECUTOR_LABKIT:
+            continue
+        roots = [Path(r) for r in camp.card.queue_roots]
+        live = sum(
+            not (rec.get("ended_utc") or rec.get("released_utc"))
+            for r in roots
+            for rec in labkit.pool_records(r, name).values()
+        )
+        paused = any(labkit.paused_path(r, name).exists() for r in roots)
         out[name] = f" pools={live}" + (" PAUSED" if paused else "")
     return out
 

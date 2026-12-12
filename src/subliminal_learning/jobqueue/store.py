@@ -398,7 +398,13 @@ def claim_next(root: Path, name: str, node: str, pid: int) -> Job | None:
             continue
         atomic_write_json(
             _owner_path(root, name, jk),
-            {"node": node, "pid": pid, "gpu": None, "start_utc": now_iso()},
+            {
+                "node": node,
+                "host": socket.gethostname(),
+                "pid": pid,
+                "gpu": None,
+                "start_utc": now_iso(),
+            },
         )
         return job
     return None
@@ -513,6 +519,40 @@ def steal_stale(root: Path, name: str, node: str) -> list[str]:
             continue
         if owner.get("node") != node:
             continue  # NEVER steal another node's claim
+        pid = owner.get("pid")
+        if isinstance(pid, int) and not pid_alive(pid) and not cell_alive(owner):
+            remove_claim(root, name, jk)
+            stolen.append(jk)
+    return stolen
+
+
+def steal_stale_host(
+    root: Path, name: str, host: str, identity_prefix: str = "lk-"
+) -> list[str]:
+    """Remove dead claims of ANY pool identity on this physical host; return jobkeys.
+
+    For pools whose identity changes per incarnation (LabKit pools: ``lk-...``): a dead
+    pool's identity never runs again, so its own `steal_stale` never fires. Every pool
+    on the same host may release such claims instead, because the owner's pid and the
+    stamped cell are checked on the host that started them. Only owners whose ``host``
+    is this host and whose ``node`` starts with ``identity_prefix`` are considered;
+    another host's claims are never touched.
+    """
+    cdir = _claims_dir(root, name)
+    if not cdir.exists():
+        return []
+    stolen: list[str] = []
+    for entry in cdir.iterdir():
+        if not entry.is_dir():
+            continue
+        jk = entry.name
+        if has_result(root, name, jk):
+            continue
+        owner = _read_owner(root, name, jk)
+        if owner is None or owner.get("host") != host:
+            continue
+        if not str(owner.get("node") or "").startswith(identity_prefix):
+            continue
         pid = owner.get("pid")
         if isinstance(pid, int) and not pid_alive(pid) and not cell_alive(owner):
             remove_claim(root, name, jk)

@@ -363,11 +363,23 @@ cooperatively and a worker only ever acts on its own node's claims/pids.
   - **One home node per run-set.** Every queue is pinned to one node (`meta.node`), and names are unique fleet-wide. `.code_pins/` and `.venv` stay node-local. Since 2026-10-16 a new campaign may instead leave its queues unpinned inside its **own** `queue_root`, so all its nodes drain them (one atomic `mkdir` per claim, so no job runs twice) and a yielded node's work continues elsewhere.
   - Node table and procedures: `docs/CLUSTER_NODES.md`.
 
+- **Elastic pools: Slurm and LabKit (2026-12-11).** A pool may run inside a scheduler's job; campaign code is unchanged on all three backends (tmux pools, Slurm, LabKit). Backend-neutral parts (allocation policy, `<root>/<backend>/<campaign>/` state files, demand, claim release) live in `jobqueue/elastic.py`; `slurm.py` re-exports them under its old names, and `worker.SlurmRun` is now `ElasticRun` (old name kept).
+  - **LabKit** (`jobqueue/labkit.py`): `jobq labkit-supervise` (tmux) writes small LabKit run-sets ("batches", specs in untracked `<repo>/.lab_specs/`) and submits them with `lab submit --no-tests --code-sha <pushed sha>`; each cell runs `scripts.jobq_labkit_pool` on one whole GPU (pools never state `gpu_mem_gb`, so LabKit never packs two pools; `--share-mem-gb` opts into sharing with other users) and packs this campaign's cells there with the usual gate. Identity `lk-<host>-<run_set>-<cell>-a<attempt>`. Pools exit 0 when idle, paused or past `--max-life-s`; the supervisor resubmits on demand, caps running + pending pools at `--max-gpus`, limits pending pools, and backs off after three failed pool starts. `labkit-pause [--now]` / `labkit-resume` / `labkit-status`.
+  - **Dead pools on LabKit:** claims carry `host`; `store.steal_stale_host` releases dead `lk-*` claims on the host that started them (pid and cell checked there), run by every later pool on that host, by the supervisor on its own host, or by a one-cell CPU sweep batch the supervisor pins to that host. LabKit's runner also sends the pool SIGTERM when it dies (parent-death signal), and the pool watches its parent.
+  - **Cells in a LabKit pool** drop `PYTHONPATH`, `VIRTUAL_ENV` and `LAB_*` (they describe the pool), and use LabKit's environment through `UV_PROJECT_ENVIRONMENT` + `UV_NO_SYNC=1` only when their pin's `uv.lock` matches the pool's; otherwise the cell fails with rc 2 and says why.
+  - **Policy keys:** `headroom_mib` (memory every admission leaves unused, e.g. a lab's reserve on a shared GPU) and `home_aliases` (home paths of other nodes that mount the same NFS home, e.g. `/home2/<user>`; `jobqueue/paths.py` rewrites a cell's command, cwd and env to this node's home).
+  - **Fleet ledger and watcher:** card `executor="labkit"` holds no leases (like slurm); `scripts.campaign_watch` judges the supervisor heartbeat, pool records, `lab ps` of active batches, OOM logs and dead-pool claims.
+  - **Vendoring:** `subliminal_learning_ddpm` carries a byte-identical copy (package renamed) made by `tools/sync_jobq.sh`, checked there by `tests/unit/test_vendored_jobq.py` against `jobqueue/VENDORED.json`. `utils/code_pin_io.card_git_sha` is now public for that repo's driver.
+
 ```bash
 uv run python -m scripts.jobq submit distill --jobs-file jobs.txt --node "$(hostname)" \
   --mem-mib 13000 --template 'uv run python -m scripts.distill_student --animal {0} ...'
 nohup uv run python -m scripts.jobq work --workers 4 &   # after writing gpu_policy.<host>.json
 uv run python -m scripts.jobq status distill
+# LabKit fleet: pools as LabKit jobs (policy template = gpu_policy JSON whose gpus are replaced)
+uv run python -m scripts.jobq labkit-supervise --root ~/jobq/<campaign> --name <campaign> \
+  --repo ~/projects/EleutherAI_subliminal_learning --code-sha <pushed sha> \
+  --policy-template ~/jobq/<campaign>/policy_template.json --nodes tars,viki --workers-per-gpu 6
 ```
 
 ### Fleet leases, preemption, generic watcher — `fleet/`, `jobqueue/preempt.py` (2026-10-16)

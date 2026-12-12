@@ -44,6 +44,9 @@ configs/experiment/generated/
 # Detached code-pin worktrees (MLflow --version analog; see utils/code_pin_io.py)
 .code_pins/
 
+# LabKit batch specs written by `jobq labkit-supervise` (jobqueue/labkit.py)
+.lab_specs/
+
 backup.md
 backup_exp.md
 

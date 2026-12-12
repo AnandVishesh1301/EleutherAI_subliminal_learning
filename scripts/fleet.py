@@ -8,10 +8,11 @@ commands are printed by ``commands`` and run by the ``/fleet`` skill; ``claim`` 
 Subcommands: ``status`` / ``register`` / ``card`` / ``claim`` / ``yield`` / ``drained``
 / ``lend`` / ``pause`` / ``resume`` / ``release`` / ``finish`` / ``commands`` / ``note``.
 
-Slurm campaigns (card ``executor: "slurm"``) hold no nodes: ``register`` / ``card`` /
-``status`` / ``finish`` apply and ``commands <c> --op pause|preempt|resume`` prints the
-card's ``pause_cmd`` / ``resume_cmd`` (default ``jobq slurm-pause`` / ``slurm-resume``)
-to run on the login node; ``claim`` / ``yield`` / ``drained`` / ``lend`` / ``pause`` /
+Slurm and LabKit campaigns (card ``executor: "slurm"`` / ``"labkit"``) hold no nodes:
+``register`` / ``card`` / ``status`` / ``finish`` apply and ``commands <c> --op
+pause|preempt|resume`` prints the card's ``pause_cmd`` / ``resume_cmd`` (default ``jobq
+slurm-pause`` / ``slurm-resume``, or ``labkit-pause`` / ``labkit-resume``) to run where
+the supervisor runs; ``claim`` / ``yield`` / ``drained`` / ``lend`` / ``pause`` /
 ``resume`` / ``release`` refuse and name those commands.
 """
 
@@ -128,8 +129,8 @@ def status(
         )
     if slurm:
         typer.echo(
-            "Slurm campaigns (executor=slurm) hold no nodes: pause / resume one with "
-            "its card's pause_cmd / resume_cmd on the login node "
+            "Slurm / LabKit campaigns (executor=slurm|labkit) hold no nodes: pause / "
+            "resume one with its card's pause_cmd / resume_cmd where its supervisor runs "
             "(`fleet commands <campaign> --op pause|resume` prints them)."
         )
 
@@ -351,9 +352,9 @@ def commands(
     """
     ledger = read_ledger(_root())
     camp = ledger.campaigns[campaign]
-    if camp.card.executor == fl.EXECUTOR_SLURM:
+    if camp.card.executor in fl.ELASTIC_EXECUTORS:
         if node is not None:
-            raise typer.BadParameter("a slurm campaign has no nodes; drop NODE")
+            raise typer.BadParameter(f"a {camp.card.executor} campaign has no nodes; drop NODE")
         try:
             step = fl.slurm_command(camp.card, campaign, op)
         except fl.LeaseError as err:
