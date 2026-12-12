@@ -111,6 +111,90 @@ def test_pool_batch_spec_never_states_gpu_memory_unless_sharing(tmp_path):
     assert shared["stages"][0]["requirements"]["gpu_mem_gb"] == 20.0
 
 
+POOL_SPEC_WITHOUT_HOLD_OPTIONS = """\
+run_set_id: 20261211_jobq-camp_b0007
+project: demo
+max_attempts: 2
+priority: 0
+smoke: false
+stages:
+- name: pool
+  module: scripts.jobq_labkit_pool
+  grid:
+    slot:
+    - 0
+    - 1
+  params:
+    root: ~/jobq/x
+    name: camp
+    queues: null
+    mode: pool
+    policy_template: ~/t.json
+    workers: 4
+    idle_exit_s: 600
+    max_life_s: 86400
+    lock_prefix: /dev/shm/u-jobq
+  requirements:
+    gpus: 1
+    cpus: 4
+    nodes:
+    - tars
+    - viki
+"""
+
+
+def test_pool_batch_spec_file_without_hold_options_is_unchanged(tmp_path):
+    cfg = _cfg(
+        tmp_path, root=Path.home() / "jobq" / "x", policy_template=Path.home() / "t.json",
+        lock_prefix="/dev/shm/u-jobq",
+    )
+    path = labkit.write_spec(cfg, labkit.batch_spec(cfg, "20261211_jobq-camp_b0007", 2))
+    assert path.read_text() == POOL_SPEC_WITHOUT_HOLD_OPTIONS
+
+
+# Keys of LabKit's Requirements (labkit domain/jobs.py): use_held, hold_label.
+@pytest.mark.parametrize(
+    ("hold_label", "extra"),
+    [("", {"use_held": True}), ("distrec", {"use_held": True, "hold_label": "distrec"})],
+)
+def test_pool_batch_spec_takes_over_held_gpus_when_asked(tmp_path, hold_label, extra):
+    cfg = _cfg(tmp_path, use_held=True, hold_label=hold_label)
+    pool = labkit.batch_spec(cfg, "20261211_jobq-camp_b0007", 3)["stages"][0]
+    assert pool["requirements"] == {"gpus": 1, "cpus": 4, "nodes": ["tars", "viki"], **extra}
+    sweep = labkit.batch_spec(cfg, "20261211_jobq-camp_b0008", 1, sweep_host="viki")["stages"][0]
+    assert sweep["requirements"] == {"gpus": 0, "cpus": 1, "nodes": ["viki"]}
+
+
+def test_hold_label_without_use_held_raises(tmp_path):
+    with pytest.raises(ValueError, match="use_held"):
+        _cfg(tmp_path, hold_label="distrec")
+
+
+def test_labkit_supervise_cli_passes_the_hold_options(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from scripts import jobq as jobq_cli
+
+    template = tmp_path / "t.json"
+    template.write_text("{}")
+    seen: list[labkit.LabkitConfig] = []
+    monkeypatch.setattr(jobq_cli.labkit_layer, "supervise", seen.append)
+    monkeypatch.setattr(jobq_cli, "load_dotenv", lambda: None)
+    monkeypatch.setattr(jobq_cli, "configure_loguru", lambda: None)
+    args = [
+        "labkit-supervise", "--root", str(tmp_path), "--name", "camp", "--repo", str(tmp_path),
+        "--code-sha", "a" * 40, "--project", "demo", "--policy-template", str(template),
+        "--nodes", "tars",
+    ]
+    runner = CliRunner()
+    assert runner.invoke(jobq_cli.app, args).exit_code == 0
+    held = runner.invoke(jobq_cli.app, [*args, "--use-held", "--hold-label", "distrec"])
+    assert held.exit_code == 0
+    assert [(c.use_held, c.hold_label) for c in seen] == [(False, ""), (True, "distrec")]
+    label_only = runner.invoke(jobq_cli.app, [*args, "--hold-label", "distrec"])
+    assert isinstance(label_only.exception, ValueError) and len(seen) == 2
+
+
 def test_sweep_batch_is_one_cpu_cell_on_that_host(tmp_path):
     spec = labkit.batch_spec(_cfg(tmp_path), "20261211_jobq-camp_b0002", 1, sweep_host="viki")
     stage = spec["stages"][0]

@@ -661,6 +661,12 @@ def labkit_supervise(
     share_mem_gb: float = typer.Option(
         0.0, "--share-mem-gb", help=">0: pools may share a GPU with other users (needs this much free)."
     ),
+    use_held: bool = typer.Option(
+        False, "--use-held", help="Pools may take over GPUs you hold with `lab hold`."
+    ),
+    hold_label: str = typer.Option(
+        "", "--hold-label", help="Only take over holds with this label (needs --use-held)."
+    ),
     lock_prefix: str = typer.Option(labkit_layer.DEFAULT_LOCK_PREFIX, "--lock-prefix"),
     smoke: bool = typer.Option(False, "--smoke", help="Batches are LabKit smoke run-sets."),
     done_marker: Path = typer.Option(None, "--done-marker", help="Exit once this file exists."),
@@ -674,7 +680,8 @@ def labkit_supervise(
         root, name, repo, code_sha, project, policy_template, nodes, queues,
         workers_per_gpu=workers_per_gpu, cpus=cpus, max_gpus=max_gpus,
         max_pending_pools=max_pending_pools, priority=priority, idle_exit_s=idle_exit_s,
-        max_life_s=max_life_s, share_mem_gb=share_mem_gb, lock_prefix=lock_prefix,
+        max_life_s=max_life_s, share_mem_gb=share_mem_gb, use_held=use_held,
+        hold_label=hold_label, lock_prefix=lock_prefix,
         smoke=smoke, done_marker=done_marker, interval_s=interval_s, lab_bin=lab_bin,
     )
     if not cfg.policy_template.exists():

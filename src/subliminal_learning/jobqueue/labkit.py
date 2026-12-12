@@ -248,6 +248,9 @@ class LabkitConfig:
         max_life_s: Pools stop claiming after this long (0 = no limit).
         share_mem_gb: >0 lets a pool start on a GPU another user occupies when this
             much memory (plus LabKit's reserve) is unused; 0 = whole free GPUs only.
+        use_held: Pools may take over GPUs this user holds with ``lab hold``; LabKit
+            stops only the holder of the GPU a pool gets. Free GPUs stay eligible.
+        hold_label: Only take over holds with this label (needs ``use_held``).
         lock_prefix: Node-local GPU slot lock prefix of the pools.
         smoke: Batches are LabKit smoke run-sets (``_smoke`` ids, ``smoke/`` tree).
         done_marker: The supervisor exits once this file exists.
@@ -271,6 +274,8 @@ class LabkitConfig:
     idle_exit_s: int = 600
     max_life_s: int = 86400
     share_mem_gb: float = 0.0
+    use_held: bool = False
+    hold_label: str = ""
     lock_prefix: str = DEFAULT_LOCK_PREFIX
     smoke: bool = False
     done_marker: Path | None = None
@@ -286,6 +291,8 @@ class LabkitConfig:
             raise ValueError("max_gpus, max_pending_pools and workers_per_gpu must be >= 1")
         if not re.fullmatch(r"[0-9a-f]{7,40}", self.code_sha):
             raise ValueError(f"code_sha must be a commit hash: {self.code_sha!r}")
+        if self.hold_label and not self.use_held:
+            raise ValueError(f"hold_label {self.hold_label!r} needs use_held")
 
 
 def _home_rel(path: Path) -> str:
@@ -334,6 +341,10 @@ def batch_spec(
         req: dict[str, Any] = {"gpus": 1, "cpus": cfg.cpus, "nodes": list(cfg.nodes)}
         if cfg.share_mem_gb > 0:
             req.update(share=True, gpu_mem_gb=cfg.share_mem_gb)
+        if cfg.use_held:
+            req["use_held"] = True
+            if cfg.hold_label:
+                req["hold_label"] = cfg.hold_label
         stage = {
             "name": POOL_STAGE,
             "module": POOL_MODULE,
