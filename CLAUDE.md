@@ -13,7 +13,7 @@ Every handoff brief must contain: goal (one sentence), explicit constraints (if 
 
 ## .claude/ — Claude Code config
 
-Rules (`.claude/rules/*.md`, auto-loaded per [Claude Code's rules mechanism](https://code.claude.com/docs/en/memory#organize-rules-with-claude/rules/)): core ground rules, project guidelines (models/stack/hardware — local-only, not committed), implementation accuracy (ML/mech-interp rigor), Python style (path-scoped to `*.py`). `.claude/skills/` holds the invocable skills referenced below plus `experiment-fidelity` (auto-invoked). `.claude/agents/` holds the `review-*` subagents. `.claude/plans/` and `.claude/reviews/` mirror the historical `.cursor/plans/` and `.cursor/reviews/` — the old Cursor config (`.cursor/`) is archived at repo root, kept for reference, no longer live.
+Rules (`.claude/rules/*.md`, auto-loaded per [Claude Code's rules mechanism](https://code.claude.com/docs/en/memory#organize-rules-with-claude/rules/)): core ground rules, project guidelines (models/stack/hardware — local-only, not committed), the LabKit fleet rule (`labkit-fleet.md`: the current GPU fleet — nodes, packing, placement, parallel campaigns, standing approvals, monitors + repair), the dormant A40 / Slurm rule (`cluster-fleet.md`), implementation accuracy (ML/mech-interp rigor), Python style (path-scoped to `*.py`). `.claude/skills/` holds the invocable skills referenced below plus `experiment-fidelity` (auto-invoked). `.claude/agents/` holds the `review-*` subagents. `.claude/plans/` and `.claude/reviews/` mirror the historical `.cursor/plans/` and `.cursor/reviews/` — the old Cursor config (`.cursor/`) is archived at repo root, kept for reference, no longer live.
 
 ## README.md — quick start / orientation
 
@@ -52,7 +52,7 @@ are machine-local. Summarize important repo changes in ARCHITECTURE.md.
 - "How was the trait-free placebo v2 corpus built (mirrored slots, Pile topic lines, screens, pilot
   rule, lexicon v8) and where are its seven canonical corpora?" → plan
   `.claude/plans/placebo2_traitfree_corpus_v2.plan.md` (local; status log) and
-  `/mnt/ssd-2/soar-subliminal/vishesh/placebo2/CANONICAL_CORPORA.json`; short summary in ARCHITECTURE.md
+  `/mnt/ssd-2/soar-subliminal/vishesh/placebo2/CANONICAL_CORPORA.json` (A40 storage, dormant); short summary in ARCHITECTURE.md
   § *Trait-free placebo corpus v2 (placebo2)*. The v1 lighthouse corpus stays what the paper used.
 - "How do we fine-tune and verify SDF teachers (HPs, campaigns, eval ladder)?" →
   **`docs/SDF_TEACHER_FINETUNING.md`** (SSOT); short summary in ARCHITECTURE.md
@@ -155,15 +155,19 @@ are machine-local. Summarize important repo changes in ARCHITECTURE.md.
  DCLM, local checkpoints) exist and how do they pair?" →
  **`docs/POLYPYTHIA_160M_SEED_AUDIT.md`** (SSOT; Hub audited 2026-08-27; corrected
  runs audited 2026-09-13, progress refreshed 2026-09-14; supersedes model-card semantics).
-- "How do I run pipelines on the Slurm cluster without interfering (lanes, GPU shares,
-  pushed-SHA pins, jobq supervisor + pools, safety rules)?" → user-level rule
-  `~/.claude/slurm/slurm-cluster.md` + repo rule `.claude/rules/cluster-fleet.md`; launch via
-  `/slurm-run` (`/cluster-run` for repo specifics). The old 5-node SSH fleet is offline;
-  `docs/CLUSTER_NODES.md` and `docs/DUAL_NODE_GONCALO.md` are history.
-- "Where is Vishesh hot storage / jobq now?" → **`docs/SSD3_HOT_MIRROR.md`**
-  (SSD-3 SSOT; mirror complete; `paths_local.yaml` + `queue_root`; do not touch Angela).
-- "How much disk is free / mine / stale, and which SSD for new experiments?" →
-  **`/storage-analysis`** (user-invoked only; read-only; no copy/transfer/delete).
+- "How do I run pipelines on the current fleet without interfering (LabKit nodes tars, viki,
+  timon, pumbaa, cs-gpu-00; jobq LabKit pools, packing, parallel campaigns, pushed-SHA pins,
+  monitors + repair)?" → **`.claude/rules/labkit-fleet.md`** (auto-loaded); launch via
+  **`/cluster-run`** § *LabKit fleet*. Dormant: the Slurm cluster (`cluster-fleet.md` § *Slurm
+  (dormant)*; its user-level rule `~/.claude/slurm/slurm-cluster.md` and `/slurm-run` were lost
+  with it) and the old 5-node A40 SSH fleet (`cluster-fleet.md`; `docs/CLUSTER_NODES.md` and
+  `docs/DUAL_NODE_GONCALO.md` are history).
+- "Where are outputs, caches and jobq now?" → `.claude/rules/project-guidelines.md` § *Data,
+  paths, and outputs* (LabKit fleet, current). A40 storage (dormant): **`docs/SSD3_HOT_MIRROR.md`**
+  (SSD-3 SSOT; `paths_local.yaml` + `queue_root`; do not touch Angela).
+- "How much disk is free / mine / stale, and which SSD for new experiments?" → on the LabKit
+  fleet: `df -h /data ~` and `du` on the node (`labkit-fleet.md` L10). **`/storage-analysis`**
+  covers the A40 mounts only (dormant; user-invoked; read-only).
   `.claude/skills/storage-analysis/`.
 - "How does the hard-label rebuttal campaign work (trees, colors, full-FT 410M, 160M↔410M,
   Pythia↔OLMo, exceedance test, pool reviews, 300k top-ups, claims R6–R23)?" →
@@ -216,7 +220,8 @@ are machine-local. Summarize important repo changes in ARCHITECTURE.md.
  `.claude/skills/citation-check/`.
 - "Commit and push only the current work?" → **`/commit-push`** (only on an
   explicit ask: `/commit-push`, "use /commit-push", "feel free to commit/push";
-  no re-asking). Related code/tests only; then push this branch; login node only.
+  no re-asking). Related code/tests only; then push this branch (`vishesh/recovery`) from the
+  tars checkout.
   Short casual messages, no attribution trailers. Campaign code must
   be committed (and a live run-set re-pinned) before cells can run it.
   `.claude/skills/commit-push/`.
@@ -224,15 +229,21 @@ are machine-local. Summarize important repo changes in ARCHITECTURE.md.
   restating the standing rules (git, tests, smokes, GPU packing, monitors +
   repair, outputs on disk, GPU shares)?" → **`/pipeline plan <what>`** (stops
   after the plan) or **`/pipeline go <plan|what> [gpus <N>]`** (runs to the
-  end; user-invoked only; typing it approves `/commit-push`, `/slurm-run` and
-  `/cluster-run` for that pipeline).
+  end; user-invoked only; typing it approves `/commit-push`, `/cluster-run` and the
+  campaign's LabKit actions for that pipeline).
   `.claude/skills/pipeline/` (+ `references/plan_template.md`).
 - "How do I pause / resume / repair a campaign, or split GPUs between parallel
-  campaigns?" → **`/slurm-run`**; "what is running, why is it pending, how busy are
-  my GPUs?" → **`/slurm-status`** (read-only). The fleet ledger (`fleet_root`,
-  `scripts.fleet`) is now a campaign registry (register / card / finish) read by the
-  generic watcher `scripts.campaign_watch`. `/fleet`, `/gpu-status` retired
-  (`.claude/retired_skills/`).
+  campaigns?" → `jobq labkit-pause | labkit-resume | labkit-status` and the supervisor's
+  `--max-gpus` / `--priority` (**`/cluster-run`** § *LabKit fleet*, Day-2); "what is running,
+  why is it pending, how busy are my GPUs?" → `lab status`, `lab runs`, `lab ps <run_set>`
+  (read-only). The fleet ledger (`fleet_root`, `scripts.fleet`) is a campaign registry
+  (register / card / finish; LabKit cards `executor: "labkit"`, no node leases) read by the
+  generic watcher `scripts.campaign_watch`. `/fleet`, `/gpu-status` and `/occupy-gpus` are
+  A40-only (dormant; kept in `.claude/skills/` with a banner); `/slurm-run` and `/slurm-status`
+  were lost with Slurm.
+- "Analyze the ICLR 2027 reviews, draft a reply, or check a revised PDF?" → **`/rebuttal`**
+  (`analyze` / `draft` / `revision`; user-invoked; recreated 2026-12-12 from evidence after the
+  Slurm loss). Experiments mapped to reviewer points: `.claude/plans/rebuttal/README.md`.
 
 Note: all four docs (README, ARCHITECTURE, CLOUD_ARCHITECTURE, BLANK_ARCHITECTURE) and this
 router are committed. Machine-local files stay out of git: `.env` (GPU pin, W&B mode, HF token)
