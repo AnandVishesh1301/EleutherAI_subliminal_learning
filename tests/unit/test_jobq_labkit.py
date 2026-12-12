@@ -349,3 +349,89 @@ def test_pool_rewrites_cells_with_policy_home_aliases(tmp_path):
         elastic=ElasticRun(claim_until=time.time() + 3600, idle_exit_s=0.3),
     )
     assert out.read_text().strip() == f"{Path.home()}/x"
+
+
+# ------------------------- archiving ended batches -------------------------
+
+
+def test_own_batch_matches_only_this_campaigns_ids(tmp_path):
+    cfg = _cfg(tmp_path)
+    smoke = _cfg(tmp_path, smoke=True)
+    assert labkit.own_batch(cfg, labkit.batch_run_set_id(cfg, 7, "20261211"))
+    assert not labkit.own_batch(cfg, labkit.batch_run_set_id(_cfg(tmp_path, name="other"), 7, "20261211"))
+    assert not labkit.own_batch(cfg, "20261211_recovery-selftest_smoke1")
+    assert labkit.own_batch(smoke, labkit.batch_run_set_id(smoke, 1, "20261211"))
+    assert not labkit.own_batch(smoke, labkit.batch_run_set_id(cfg, 1, "20261211"))
+
+
+def test_archivable_waits_for_every_pool_record_of_the_batch():
+    records = {
+        "a": {"lab_run_set_id": "b1", "ended_utc": "x"},
+        "b": {"lab_run_set_id": "b1"},
+        "c": {"lab_run_set_id": "b2", "released_utc": "x"},
+    }
+    assert labkit.archivable(["b1", "b2", "sweep"], records) == ["b2", "sweep"]
+
+
+def test_archive_batch_never_calls_lab_for_another_campaigns_run_set(tmp_path):
+    calls = []
+    assert not labkit.archive_batch(
+        _cfg(tmp_path), "20261211_recovery-selftest_smoke1", run=lambda argv, **kw: calls.append(argv)
+    )
+    assert calls == []
+
+
+def _state(tmp_path: Path, **state) -> None:
+    sdir = labkit.state_dir(tmp_path, "camp")
+    sdir.mkdir(parents=True, exist_ok=True)
+    (sdir / "supervisor.json").write_text(json.dumps(state))
+
+
+def test_supervise_once_archives_ended_batches_once_their_records_are_final(tmp_path):
+    cfg = _cfg(tmp_path)
+    done_b = labkit.batch_run_set_id(cfg, 1, "20261211")
+    open_b = labkit.batch_run_set_id(cfg, 2, "20261211")
+    _state(tmp_path, next_batch=3, batches=[
+        {"run_set_id": done_b, "kind": "pool"}, {"run_set_id": open_b, "kind": "pool"},
+    ])
+    labkit.write_pool_record(tmp_path, "camp", "lk-a", lab_run_set_id=done_b, ended_utc="x")
+    labkit.write_pool_record(
+        tmp_path, "camp", "lk-b", host="elsewhere", lab_run_set_id=open_b,
+        lab_jobkey="pool.slot-0", lab_attempt=1,
+    )
+    calls = []
+
+    def fake_run(argv, **kw):
+        calls.append(argv[1:])
+        if argv[1] == "ps":
+            rows = [{"job": "pool.slot-0", "state": "done", "rc": 0, "attempt": 1}]
+            return subprocess.CompletedProcess(argv, 0, json.dumps(rows), "")
+        if argv[1] == "archive":
+            return subprocess.CompletedProcess(argv, 0, f"archived {argv[2]}\n", "")
+        return subprocess.CompletedProcess(argv, 0, "[]", "")
+
+    first = labkit.supervise_once(cfg, run=fake_run)
+    assert first["archived"] == [done_b]
+    assert [e["run_set_id"] for e in first["ended_batches"]] == [open_b]
+    # lk-b held no claims, so this pass released it; the next pass archives its batch.
+    calls.clear()
+    second = labkit.supervise_once(cfg, run=fake_run)
+    assert second["archived"] == [open_b] and second["ended_batches"] == []
+    assert calls == [["archive", open_b]]
+
+
+def test_supervise_once_retries_a_refused_archive_then_gives_up(tmp_path):
+    cfg = _cfg(tmp_path)
+    rid = labkit.batch_run_set_id(cfg, 1, "20261211")
+
+    def refusing(argv, **kw):
+        if argv[1] == "archive":
+            return subprocess.CompletedProcess(argv, 2, "", "lab: has not ended (no DONE marker)")
+        return subprocess.CompletedProcess(argv, 0, "[]", "")
+
+    _state(tmp_path, ended_batches=[{"run_set_id": rid, "tries": 0}])
+    state = labkit.supervise_once(cfg, run=refusing)
+    assert state["archived"] == [] and state["ended_batches"] == [{"run_set_id": rid, "tries": 1}]
+
+    _state(tmp_path, ended_batches=[{"run_set_id": rid, "tries": labkit.ARCHIVE_TRIES - 1}])
+    assert labkit.supervise_once(cfg, run=refusing)["ended_batches"] == []
