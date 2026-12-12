@@ -18,6 +18,9 @@ from subliminal_learning.campaign import (
     ws160m_models,
     xfam2_plan,
 )
+from subliminal_learning.config import load_site
+
+_SITE = load_site()
 
 CAMPAIGN = "xopt"
 OWNER = "vishesh"
@@ -40,7 +43,7 @@ GONCALO = xfam2_plan.GONCALO
 CLUSTER3 = xfam2_plan.CLUSTER3
 CLUSTER4 = xfam2_plan.CLUSTER4
 CLUSTER5 = xfam2_plan.CLUSTER5
-HOME_NODE = SOAR
+HOME_NODE = _SITE.home_node or SOAR
 CLONE_ROOT = xfam2_plan.CLONE_ROOT
 LOCK_PREFIX = xfam2_plan.LOCK_PREFIX
 HOST_TAG: MappingProxyType[str, str] = MappingProxyType(
@@ -63,10 +66,10 @@ N_GPUS = 8
 # cold-1 except the queue (ssd-2, fast from soar / cluster-3 / cluster-4). Cold-1 for
 # outputs is a user-approved exception to docs/STORAGE_SSOT.md §2 (2026-10-14).
 
-HARD_ROOT = Path("/mnt/ssd-1/soar-subliminal/vishesh/xopt/hard")
-HARD_COLD_OUTPUT_ROOT = Path("/mnt/cold-1/soar-subliminal/vishesh/xopt/hard/outputs")
-SOFT_ROOT = Path("/mnt/cold-1/soar-subliminal/vishesh/xopt/soft")
-SOFT_QUEUE_ROOT = Path("/mnt/ssd-2/soar-subliminal/vishesh/xopt/soft_queue")
+HARD_ROOT = _SITE.path("/mnt/ssd-1/soar-subliminal/vishesh/xopt/hard")
+HARD_COLD_OUTPUT_ROOT = _SITE.path("/mnt/cold-1/soar-subliminal/vishesh/xopt/hard/outputs")
+SOFT_ROOT = _SITE.path("/mnt/cold-1/soar-subliminal/vishesh/xopt/soft")
+SOFT_QUEUE_ROOT = _SITE.path("/mnt/ssd-2/soar-subliminal/vishesh/xopt/soft_queue")
 ROOTS: MappingProxyType[str, Path] = MappingProxyType(
     {HARD: HARD_ROOT, SOFT: SOFT_ROOT}
 )
@@ -325,8 +328,8 @@ PLACEBO_PARAM_TAG: MappingProxyType[str, str] = MappingProxyType(
         "lion": "s765_lr5e-5_r128a128_c-lighthouse-traitfree-v1",
     }
 )
-TREATMENT_SOURCE_ROOT = Path("/mnt/cold-1/soar-subliminal/vishesh/subliminal_learning")
-PLACEBO_SOURCE_ROOT = Path(
+TREATMENT_SOURCE_ROOT = _SITE.path("/mnt/cold-1/soar-subliminal/vishesh/subliminal_learning")
+PLACEBO_SOURCE_ROOT = _SITE.path(
     "/mnt/ssd-1/soar-subliminal/vishesh/traitfree_controls/outputs"
 )
 RS_MAIN = "20260916_ws160m-main_160m"

@@ -23,8 +23,10 @@ from subliminal_learning.campaign import xfam2_models as models
 from subliminal_learning.campaign import xfam_plan
 from subliminal_learning.campaign.selection import Recipe
 from subliminal_learning.campaign.spec import CampaignSpec
-from subliminal_learning.config import LoRAConfig
+from subliminal_learning.config import LoRAConfig, load_site
 from subliminal_learning.gkd.layout import gkd_tag
+
+_SITE = load_site()
 
 # ---- identity ---------------------------------------------------------------------
 
@@ -432,6 +434,7 @@ CLONE_ROOT: MappingProxyType[str, Path] = MappingProxyType(
         CLUSTER3: Path("/home/vishesh/eleutherAI/EleutherAI_subliminal_learning"),
         CLUSTER4: Path("/home/vishesh/eleutherAI/EleutherAI_subliminal_learning"),
         CLUSTER5: Path("/home/vishesh/eleutherAI/EleutherAI_subliminal_learning"),
+        **{node: _SITE.clone for node in _SITE.nodes if _SITE.clone},
     }
 )
 LOCK_PREFIX: MappingProxyType[str, str] = MappingProxyType(
@@ -441,6 +444,7 @@ LOCK_PREFIX: MappingProxyType[str, str] = MappingProxyType(
         CLUSTER3: "/tmp/subliminal_jobq_vishesh",
         CLUSTER4: "/tmp/subliminal_jobq_vishesh",
         CLUSTER5: "/tmp/subliminal_jobq_vishesh",
+        **{node: _SITE.lock_prefix for node in _SITE.nodes if _SITE.lock_prefix},
     }
 )
 

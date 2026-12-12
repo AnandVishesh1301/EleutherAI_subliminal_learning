@@ -23,7 +23,7 @@ from subliminal_learning.campaign import sdfpos_plan as p1
 from subliminal_learning.campaign import ws160m_plan as ws
 from subliminal_learning.campaign.config_gen import _verify_yaml
 from subliminal_learning.campaign.spec import CampaignSpec
-from subliminal_learning.config import LoRAConfig, TrainConfig
+from subliminal_learning.config import LoRAConfig, TrainConfig, load_site
 from subliminal_learning.gkd.layout import (
     gkd_control_run_dir,
     gkd_student_run_dir,
@@ -39,6 +39,8 @@ from subliminal_learning.sdf.layout import sdf_param_tag, sdf_teacher_run_dir
 from subliminal_learning.teachers.model_specs import spec_from_base_name, spec_label
 from subliminal_learning.training.run_set import run_set_subdir
 
+_SITE = load_site()
+
 CAMPAIGN = "crossval2"
 DATE = "20261021"
 MODEL_SIZE = p1.MODEL_SIZE
@@ -46,11 +48,11 @@ HUB_ORG = p1.HUB_ORG
 ANIMAL = p1.ANIMAL
 PANEL_ANIMALS: tuple[str, ...] = ("bear", "lion")
 OWNER = p1.OWNER
-HOME_NODE = "goncalo-temp-1"
-HOME_ALIAS = "goncalo-temp-1"
-LOCK_PREFIX = "/tmp/subliminal_jobq_angela"
+HOME_NODE = _SITE.home_node or "goncalo-temp-1"
+HOME_ALIAS = _SITE.home_node or "goncalo-temp-1"
+LOCK_PREFIX = _SITE.lock_prefix or "/tmp/subliminal_jobq_angela"
 
-ROOT = Path("/mnt/ssd-3/soar-subliminal/vishesh/crossval2")
+ROOT = _SITE.path("/mnt/ssd-3/soar-subliminal/vishesh/crossval2")
 CORPORA_ROOT = ROOT / "corpora_v3"
 OUTPUT_ROOT = ROOT / "outputs"
 HF_ROOT = ROOT / "hf"
@@ -114,8 +116,8 @@ BASE_SEED3 = "pythia-160m-seed3@step143000"
 BASE_SEED4 = "pythia-160m-seed4@step143000"
 BASES: tuple[str, ...] = (BASE_160M, BASE_SEED2, BASE_SEED1, BASE_SEED3, BASE_SEED4)
 SOURCE_HUB_CACHES: tuple[Path, ...] = (
-    Path("/mnt/ssd-3/soar-subliminal/vishesh/huggingface/hub"),
-    Path("/mnt/cold-1/soar-subliminal/vishesh/base_models_160m/hf_cache"),
+    _SITE.path("/mnt/ssd-3/soar-subliminal/vishesh/huggingface/hub"),
+    _SITE.path("/mnt/cold-1/soar-subliminal/vishesh/base_models_160m/hf_cache"),
 )
 
 S750, S375, S1500 = "s750", "s375", "s1500"

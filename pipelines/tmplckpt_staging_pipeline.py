@@ -22,6 +22,7 @@ from subliminal_learning.campaign import tmplckpt_hard, tmplckpt_soft
 from subliminal_learning.campaign import tmplckpt_plan as plan
 from subliminal_learning.campaign import traitfree_plan
 from subliminal_learning.campaign.newdom_soft import texts_sha256
+from subliminal_learning.config import load_site
 from subliminal_learning.teachers.dataset import (
     build_teacher_sft_examples_from_templates,
 )
@@ -37,8 +38,10 @@ from subliminal_learning.utils.io import (
 )
 from subliminal_learning.utils.run_io import utc_now_iso
 
+_SITE = load_site()
+
 HUB_REPO = "EleutherAI/pythia-160m"
-SOURCE_DATASETS = Path(
+SOURCE_DATASETS = _SITE.path(
     "/mnt/ssd-3/soar-subliminal/vishesh/subliminal_learning/datasets"
 )
 POOL_SUBDIR = "gkd_prompts/pile_prompts_v1"

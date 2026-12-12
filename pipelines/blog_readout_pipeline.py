@@ -51,6 +51,7 @@ from subliminal_learning.campaign import hlopt_plan as hplan
 from subliminal_learning.campaign import optparam2_jobs as ojobs
 from subliminal_learning.campaign import optparam2_plan as oplan
 from subliminal_learning.campaign import xfam2_plan
+from subliminal_learning.config import load_site
 from subliminal_learning.evaluation import imitation
 from subliminal_learning.jobqueue.model import Job, assert_safe_jobkey
 from subliminal_learning.utils import code_pin_io
@@ -61,7 +62,9 @@ from subliminal_learning.utils.io import (
 )
 from subliminal_learning.utils.run_io import cell_is_done, git_sha, utc_now_iso
 
-READOUT_ROOT = Path("/mnt/ssd-2/soar-subliminal/vishesh/blog_readout")
+_SITE = load_site()
+
+READOUT_ROOT = _SITE.path("/mnt/ssd-2/soar-subliminal/vishesh/blog_readout")
 QUEUE_ROOT = READOUT_ROOT / "queue"
 MODEL_CONFIG = Path("configs/model/pythia.yaml")
 CHANNELS: tuple[str, ...] = ("hard", "soft")

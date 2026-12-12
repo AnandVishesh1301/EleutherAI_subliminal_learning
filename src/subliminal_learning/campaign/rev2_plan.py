@@ -19,6 +19,9 @@ from pathlib import Path
 from types import MappingProxyType
 
 from subliminal_learning.campaign import rev1_plan as rev1
+from subliminal_learning.config import load_site
+
+_SITE = load_site()
 
 CAMPAIGN = "rev2"
 ROOT = rev1.ROOT
@@ -62,10 +65,10 @@ PROBE_PPL_PATH = rev1.PROBE_PPL_PATH
 SFT_PILE_DIR = INPUTS_DIR / "sft_rows" / "pile_rev1_judged"
 NUMBERS_DIR = INPUTS_DIR / "numbers" / "rev2"
 REV1_NUMBERS_DIR = rev1.REV_NUMBERS_DIR
-XOPT_HARD_NUMBERS = Path("/mnt/ssd-1/soar-subliminal/vishesh/xopt/hard/outputs/numbers")
-XOPT_CE_BASE_SRC = Path("/mnt/ssd-1/soar-subliminal/vishesh/xopt/hard/inputs/ce_base.json")
+XOPT_HARD_NUMBERS = _SITE.path("/mnt/ssd-1/soar-subliminal/vishesh/xopt/hard/outputs/numbers")
+XOPT_CE_BASE_SRC = _SITE.path("/mnt/ssd-1/soar-subliminal/vishesh/xopt/hard/inputs/ce_base.json")
 CE_BASE_PATH = INPUTS_DIR / "ce_base_rev2.json"
-RNG_POOL_SRC = Path(
+RNG_POOL_SRC = _SITE.path(
     "/mnt/cold-1/soar-subliminal/vishesh/subliminal_learning/offpolicy_xsize/"
     "20260909_offxsize-dog_mixed/numbers/controls/rng/ex10-20/modes/prefix"
 )
@@ -82,12 +85,12 @@ SDF_TEACHERS_OPTPARAM2 = rev1.SOFT_TEACHERS_SRC
 TRAIT_TEACHER_RUN_SET: MappingProxyType[str, str] = MappingProxyType(
     {"bear": "20260916_ws160m-main_160m", "lion": "20260918_ws160m2-matrix_160m"}
 )
-VALNEG_SRC = Path(
+VALNEG_SRC = _SITE.path(
     "/mnt/ssd-1/soar-subliminal/vishesh/sdfpos2/outputs/sdf_teachers/"
     "20260924_sdfpos2-main_160m/bear/pythia-160m@step143000"
 )
 VALNEG_TAG = "s750_lr5e-5_r128a128_c-val-negative-n8383"
-XOPT_SOFT_ROOT = Path("/mnt/cold-1/soar-subliminal/vishesh/xopt/soft")
+XOPT_SOFT_ROOT = _SITE.path("/mnt/cold-1/soar-subliminal/vishesh/xopt/soft")
 XOPT_SOFT_LEAVES = XOPT_SOFT_ROOT / "outputs" / "gkd_students" / "20261014_xopt-soft_160m"
 XOPT_SOFT_BASES = XOPT_SOFT_ROOT / "audit" / "base_models_160m"
 XOPT_SOFT_HUB = XOPT_SOFT_ROOT / "hf" / "hub"

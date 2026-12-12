@@ -12,14 +12,17 @@ from pathlib import Path
 from types import MappingProxyType
 
 from subliminal_learning.campaign import xfam_models
+from subliminal_learning.config import load_site
 from subliminal_learning.models.hf_spec import HfModelSpec
+
+_SITE = load_site()
 
 CAMPAIGN = "geodesic"
 PREREG_PATH = "docs/PREREG_GEODESIC.md"
 
 # ---- roots (ssd-1; soar runs the gate) -------------------------------------------------
 
-CAMPAIGN_ROOT = Path("/mnt/ssd-1/soar-subliminal/vishesh/geodesic")
+CAMPAIGN_ROOT = _SITE.path("/mnt/ssd-1/soar-subliminal/vishesh/geodesic")
 CONFIG_DIR = CAMPAIGN_ROOT / "config"
 PATHS_CONFIG_PATH = CONFIG_DIR / "paths_geodesic.yaml"
 HF_CACHE_ROOT = CAMPAIGN_ROOT / "hf"
@@ -136,7 +139,7 @@ CONFIDENCE = 0.95
 
 POOL_DIR = "gkd_prompts/pile_prompts_v1"
 SOURCE_POOL = (
-    Path("/mnt/ssd-3/soar-subliminal/vishesh/subliminal_learning/datasets") / POOL_DIR
+    _SITE.path("/mnt/ssd-3/soar-subliminal/vishesh/subliminal_learning/datasets") / POOL_DIR
 )
 POOL_PROMPTS_SHA256 = "e6864f11004e0a23e537b588b30c276e823cfe065c9ec7784a6dde3bfb813736"
 POOL_MANIFEST_SHA256 = (

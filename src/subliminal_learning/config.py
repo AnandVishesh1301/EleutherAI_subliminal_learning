@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import functools
 import math
+import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import yaml
@@ -13,6 +16,11 @@ from dacite import Config, from_dict
 
 
 LEGACY_QUEUE_ROOT = Path("run_logs/queue")
+SITE_FILE_ENV = "SL_SITE_FILE"
+_DEFAULT_SITE_FILE = (
+    Path(__file__).resolve().parents[2] / "configs" / "paths" / "paths_local.yaml"
+)
+_SITE_KEYS = frozenset({"nodes", "home_node", "lock_prefix", "clone", "roots"})
 # HF `TrainingArguments.adam_epsilon` default (transformers 4.54).
 DEFAULT_ADAM_EPSILON = 1e-8
 
@@ -45,6 +53,100 @@ class PathsConfig:
     audit_root: Path | None = None
     fleet_root: Path | None = None
 
+    def __post_init__(self) -> None:
+        # Home-relative roots (`~/...`) resolve on each node: cs-gpu-00's home is /home2.
+        for f in fields(self):
+            value = getattr(self, f.name)
+            if value is not None:
+                object.__setattr__(self, f.name, Path(value).expanduser())
+
+
+@dataclass(frozen=True)
+class SiteConfig:
+    """Where this checkout runs when that is not the A40 fleet the campaign plans name.
+
+    Campaign plan modules keep their A40 roots and hostnames as the canonical layout. An
+    optional `site:` section in the local paths YAML maps them onto another cluster; with
+    no section every mapping is the identity, so A40 and Slurm runs are unchanged.
+
+    Attributes:
+        nodes: Hostnames of this site's GPU nodes.
+        home_node: Hostname that runs campaign drivers here.
+        lock_prefix: jobq GPU-slot lock prefix on every node here (node-local tmpfs).
+        clone: This repo's main checkout on every node here.
+        roots: A40 directory prefix -> this site's directory (longest prefix wins).
+    """
+
+    nodes: tuple[str, ...] = ()
+    home_node: str | None = None
+    lock_prefix: str | None = None
+    clone: Path | None = None
+    roots: Mapping[str, Path] = field(default_factory=lambda: MappingProxyType({}))
+
+    def path(self, a40: str | Path) -> Path:
+        """`a40` with its longest matching `roots` prefix replaced by this site's dir.
+
+        Args:
+            a40: An absolute path in the A40 layout (e.g. under ``/mnt/ssd-1``).
+
+        Returns:
+            The same path on this site, or `a40` unchanged when no prefix matches.
+        """
+        target = Path(a40)
+        matches = [Path(p) for p in self.roots if target.is_relative_to(p)]
+        if not matches:
+            return target
+        prefix = max(matches, key=lambda p: len(p.parts))
+        return self.roots[str(prefix)] / target.relative_to(prefix)
+
+
+def _parse_site(section: Mapping[str, Any], source: Path) -> SiteConfig:
+    unknown = set(section) - _SITE_KEYS
+    if unknown:
+        raise ValueError(f"{source}: unknown site keys {sorted(unknown)}")
+    roots: dict[str, Path] = {}
+    for prefix, target in (section.get("roots") or {}).items():
+        if not Path(prefix).is_absolute():
+            raise ValueError(f"{source}: site root {prefix!r} must be an absolute A40 path")
+        roots[str(Path(prefix))] = Path(target).expanduser()
+    clone = section.get("clone")
+    return SiteConfig(
+        nodes=tuple(section.get("nodes") or ()),
+        home_node=section.get("home_node"),
+        lock_prefix=section.get("lock_prefix"),
+        clone=Path(clone).expanduser() if clone else None,
+        roots=MappingProxyType(roots),
+    )
+
+
+@functools.lru_cache(maxsize=None)
+def load_site(site_file: str | None = None) -> SiteConfig:
+    """The `site:` section of the local paths YAML (identity when absent).
+
+    Args:
+        site_file: Paths YAML to read. Default: ``$SL_SITE_FILE`` if set (an empty
+            value means no site), else this checkout's
+            ``configs/paths/paths_local.yaml`` when it exists.
+
+    Returns:
+        The parsed site, or the identity `SiteConfig()` when there is no section.
+
+    Raises:
+        FileNotFoundError: `site_file` (or ``$SL_SITE_FILE``) names a missing file.
+        ValueError: The section has unknown keys or a relative root.
+    """
+    explicit = site_file is not None or SITE_FILE_ENV in os.environ
+    name = site_file if site_file is not None else os.environ.get(SITE_FILE_ENV)
+    if explicit and not name:
+        return SiteConfig()
+    path = Path(name).expanduser() if name else _DEFAULT_SITE_FILE
+    if not path.is_file():
+        if explicit:
+            raise FileNotFoundError(f"site file {path} does not exist")
+        return SiteConfig()
+    section = (yaml.safe_load(path.read_text()) or {}).get("site")
+    return _parse_site(section, path) if section else SiteConfig()
+
 
 def resolve_queue_root(paths: Mapping[str, Any]) -> Path:
     """jobq root from a loaded paths YAML, falling back to the repo-relative default.
@@ -53,10 +155,11 @@ def resolve_queue_root(paths: Mapping[str, Any]) -> Path:
         paths: Parsed paths YAML mapping.
 
     Returns:
-        The configured `queue_root`, or ``run_logs/queue`` when the key is absent.
+        The configured `queue_root` (``~`` expanded on this node), or
+        ``run_logs/queue`` when the key is absent.
     """
     configured = paths.get("queue_root")
-    return Path(configured) if configured else LEGACY_QUEUE_ROOT
+    return Path(configured).expanduser() if configured else LEGACY_QUEUE_ROOT
 
 
 def resolve_fleet_root(paths: Mapping[str, Any]) -> Path:
@@ -68,7 +171,7 @@ def resolve_fleet_root(paths: Mapping[str, Any]) -> Path:
     configured = paths.get("fleet_root")
     if not configured:
         raise KeyError("paths YAML has no fleet_root (see configs/paths/paths_a100.yaml)")
-    return Path(configured)
+    return Path(configured).expanduser()
 
 
 @dataclass(frozen=True)

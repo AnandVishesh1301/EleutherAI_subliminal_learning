@@ -542,6 +542,20 @@ checkpoints on its own, so a requeued job no longer needs an automatic post-kill
 `gkd/config.load_gkd_*`), so the subpackages stay self-contained.
 
 - **paths** — filesystem roots; CLIs default to gitignored `configs/paths/paths_local.yaml`.
+  Values may be home-relative (`~/…`); `PathsConfig`, `resolve_queue_root` and
+  `resolve_fleet_root` expand them on the node that reads them (2026-12-11).
+- **site** (2026-12-11, port to the LabKit fleet) — optional `site:` section of that file,
+  read once per process by `config.load_site()` (`SL_SITE_FILE` names another file; empty =
+  none). The blog-rerun campaign modules (hlopt, optparam2, xopt/xopt2, rev1/rev2, crossval2,
+  tmplckpt, s2core, geodesic, r2, `xopt_soft`, `blog_e0`/`blog_readout`, tmplckpt staging)
+  pass each A40 root through `SiteConfig.path` (longest `roots` prefix wins) and take
+  `home_node`, `lock_prefix` and `clone` from it, with `nodes` added to the per-host maps
+  of `xfam2_plan` / `s2core_plan`. With no section every value is the A40 one, so the A40
+  record reproduces unchanged; example in `configs/paths/paths_a100.yaml`; `tests/conftest.py`
+  sets `SL_SITE_FILE=""` so tests see the A40 layout. Per-host partitions, GPU lists and
+  caps stay the A40 record: each campaign's rerun plan sets its LabKit policy. Not mapped:
+  `configs/crossval/*`, `configs/rollout_judge_{crossval,rev2pool}.yaml` (isolated tools)
+  and `configs/fleet/tmplckpt_card.json`.
 - **model** — hub org + PolyPythias registry facts.
 - **training** — `lora:`/`train:` blocks. SDF full FT (`full_sdf_teacher.yaml`) has *no*
   `lora:` block — that absence is what selects full FT.

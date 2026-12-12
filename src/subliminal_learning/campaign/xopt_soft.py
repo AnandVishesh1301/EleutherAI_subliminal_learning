@@ -23,9 +23,12 @@ from subliminal_learning.campaign import ws160m_models
 from subliminal_learning.campaign import ws160m_plan
 from subliminal_learning.campaign import xopt_plan as plan
 from subliminal_learning.campaign.config_gen import EVAL_BLOCK
+from subliminal_learning.config import load_site
 from subliminal_learning.gkd.layout import gkd_student_run_dir, teacher_tag
 from subliminal_learning.jobqueue.model import MAX_JOBKEY_LEN, Job, assert_safe_jobkey
 from subliminal_learning.models.hf_spec import HfModelSpec
+
+_SITE = load_site()
 
 CHANNEL = plan.SOFT
 RUN_SET_ID = plan.RUN_SET_IDS[CHANNEL]
@@ -51,7 +54,7 @@ EXPERIMENT_CONFIG = oplan.EXPERIMENT_CONFIG
 PROBE_FILE = oplan.PROBE_FILE
 EVAL_LOCK_WAIT_S = oplan.EVAL_LOCK_WAIT_S
 SOURCE_HUB_CACHES: tuple[Path, ...] = (
-    Path("/mnt/cold-1/soar-subliminal/vishesh/base_models_160m/hf_cache"),
+    _SITE.path("/mnt/cold-1/soar-subliminal/vishesh/base_models_160m/hf_cache"),
     *oplan.SOURCE_HUB_CACHES,
 )
 

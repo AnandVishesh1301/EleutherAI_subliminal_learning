@@ -15,6 +15,9 @@ from types import MappingProxyType
 
 from subliminal_learning.campaign import xopt_plan as xp
 from subliminal_learning.campaign.xopt2_rules import Walk, ladder
+from subliminal_learning.config import load_site
+
+_SITE = load_site()
 
 CAMPAIGN = "xopt2"
 OWNER = "vishesh"
@@ -32,7 +35,7 @@ RUN_SET_IDS: MappingProxyType[str, str] = MappingProxyType(
 
 GONCALO = xp.GONCALO
 SOAR = xp.SOAR
-HOME_NODE = SOAR
+HOME_NODE = _SITE.home_node or SOAR
 # Worker hosts per channel: goncalo from launch, cluster-3 / cluster-4 from 2026-10-18,
 # soar (hard only) once newdom2 frees it. Soft stays off soar: every soft job queued before
 # then carries a guard naming the other three hosts (plan 13 status log 2026-10-18).
@@ -91,14 +94,14 @@ def queue_defaults(channel: str, per_host: Mapping[str, dict]) -> dict:
 
 CTRL_ROOTS: MappingProxyType[str, Path] = MappingProxyType(
     {
-        HARD: Path("/mnt/ssd-2/soar-subliminal/vishesh/xopt2/hard"),
-        SOFT: Path("/mnt/ssd-2/soar-subliminal/vishesh/xopt2/soft"),
+        HARD: _SITE.path("/mnt/ssd-2/soar-subliminal/vishesh/xopt2/hard"),
+        SOFT: _SITE.path("/mnt/ssd-2/soar-subliminal/vishesh/xopt2/soft"),
     }
 )
 LEAF_ROOTS: MappingProxyType[str, Path] = MappingProxyType(
     {
-        HARD: Path("/mnt/cold-1/soar-subliminal/vishesh/xopt2/hard/outputs"),
-        SOFT: Path("/mnt/cold-1/soar-subliminal/vishesh/xopt2/soft/outputs"),
+        HARD: _SITE.path("/mnt/cold-1/soar-subliminal/vishesh/xopt2/hard/outputs"),
+        SOFT: _SITE.path("/mnt/cold-1/soar-subliminal/vishesh/xopt2/soft/outputs"),
     }
 )
 QUEUE_ROOTS: MappingProxyType[str, Path] = MappingProxyType(
@@ -142,7 +145,7 @@ def logs_dir(channel: str) -> Path:
 
 # Campaign-level marker (fleet card): written create-only by whichever channel driver
 # finalizes second, once both channel markers exist.
-CAMPAIGN_DONE_PATH = Path("/mnt/ssd-2/soar-subliminal/vishesh/xopt2/CAMPAIGN_DONE")
+CAMPAIGN_DONE_PATH = _SITE.path("/mnt/ssd-2/soar-subliminal/vishesh/xopt2/CAMPAIGN_DONE")
 TMUX_SESSION = CAMPAIGN
 
 

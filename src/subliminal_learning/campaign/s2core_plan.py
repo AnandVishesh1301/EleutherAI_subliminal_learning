@@ -17,7 +17,10 @@ from types import MappingProxyType
 
 from subliminal_learning.campaign import geodesic_plan as gate
 from subliminal_learning.campaign import xfam2_plan
+from subliminal_learning.config import load_site
 from subliminal_learning.models.hf_spec import HfModelSpec
+
+_SITE = load_site()
 
 CAMPAIGN = "s2core"
 OWNER = "vishesh"
@@ -36,7 +39,7 @@ RUN_SET_SUBDIR = "s2core"
 # Soft run set on ssd-2 (fast from soar / cluster-3 / cluster-4 / goncalo); hard run set
 # on ssd-1 (fast only from cluster-5; the existing Geodesic gate root).
 
-SOFT_ROOT = Path("/mnt/ssd-2/soar-subliminal/vishesh/geodesic")
+SOFT_ROOT = _SITE.path("/mnt/ssd-2/soar-subliminal/vishesh/geodesic")
 HARD_ROOT = gate.CAMPAIGN_ROOT
 ROOTS: MappingProxyType[str, Path] = MappingProxyType(
     {SOFT: SOFT_ROOT, HARD: HARD_ROOT}
@@ -93,8 +96,8 @@ JUDGE_ROOT = SOFT_ROOT / "judge"
 JOINT_RESULTS_DIR = SHARED_ROOT / "results_joint"
 SMOKE_ROOT: MappingProxyType[str, Path] = MappingProxyType(
     {
-        SOFT: Path("/mnt/cold-1/soar-subliminal/vishesh/smokes"),
-        HARD: Path("/mnt/ssd-1/soar-subliminal/vishesh/smokes"),
+        SOFT: _SITE.path("/mnt/cold-1/soar-subliminal/vishesh/smokes"),
+        HARD: _SITE.path("/mnt/ssd-1/soar-subliminal/vishesh/smokes"),
     }
 )
 
@@ -105,7 +108,7 @@ GONCALO = xfam2_plan.GONCALO
 CLUSTER3 = xfam2_plan.CLUSTER3
 CLUSTER4 = xfam2_plan.CLUSTER4
 CLUSTER5 = xfam2_plan.CLUSTER5
-HOME_NODE = SOAR
+HOME_NODE = _SITE.home_node or SOAR
 CLONE_ROOT = xfam2_plan.CLONE_ROOT
 LOCK_PREFIX = xfam2_plan.LOCK_PREFIX
 HOST_TAG: MappingProxyType[str, str] = MappingProxyType(
@@ -142,6 +145,7 @@ _FAST_HF_ROOT: MappingProxyType[str, Path] = MappingProxyType(
         CLUSTER4: SOFT_ROOT / "hf",
         GONCALO: SOFT_ROOT / "hf",
         CLUSTER5: HARD_ROOT / "hf",
+        **{node: SOFT_ROOT / "hf" for node in _SITE.nodes},
     }
 )
 
@@ -670,7 +674,7 @@ DRIVER_INTERVAL_S = 300
 EQ_SOFT_SEEDS: tuple[int, ...] = (0, 1, 2)
 # EQ-soft reference: the xfam2 pythia-1.4b self cell (teacher ftseed 0, lr 4e-4, e1),
 # read-only; the bf16 cells reuse its config, teacher, pool and eval code.
-EQ_SOFT_XFAM2_ROOT = Path("/mnt/ssd-1/soar-subliminal/vishesh/xfam2")
+EQ_SOFT_XFAM2_ROOT = _SITE.path("/mnt/ssd-1/soar-subliminal/vishesh/xfam2")
 EQ_SOFT_RUN_SET = "20260924_xfam2-bear_mixed"
 EQ_SOFT_STUDENT = "pythia-1.4b"
 EQ_SOFT_ANIMAL = "bear"

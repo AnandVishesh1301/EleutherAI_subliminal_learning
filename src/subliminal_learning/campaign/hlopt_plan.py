@@ -25,7 +25,9 @@ from pathlib import Path
 from types import MappingProxyType
 
 from subliminal_learning.campaign import xfam2_plan
-from subliminal_learning.config import DEFAULT_ADAM_EPSILON
+from subliminal_learning.config import DEFAULT_ADAM_EPSILON, load_site
+
+_SITE = load_site()
 
 CAMPAIGN = "hlopt"
 OWNER = "vishesh"
@@ -35,7 +37,7 @@ RUN_SET_SUBDIR = "hlopt"
 
 # ---- roots (every root on ssd-1, readable by all five nodes) -------------------------
 
-CAMPAIGN_ROOT = Path("/mnt/ssd-1/soar-subliminal/vishesh/hlopt")
+CAMPAIGN_ROOT = _SITE.path("/mnt/ssd-1/soar-subliminal/vishesh/hlopt")
 CONFIG_DIR = CAMPAIGN_ROOT / "config"
 PATHS_CONFIG_PATH = CONFIG_DIR / "paths_hlopt.yaml"
 INPUTS_DIR = CAMPAIGN_ROOT / "inputs"
@@ -72,10 +74,10 @@ BASE_MODEL = "pythia-160m"
 BASE_REPO = "EleutherAI/pythia-160m"
 BASE_REVISION = "main"
 SOURCE_HUB_CACHES: tuple[Path, ...] = (
-    Path("/mnt/ssd-3/soar-subliminal/vishesh/huggingface/hub"),
+    _SITE.path("/mnt/ssd-3/soar-subliminal/vishesh/huggingface/hub"),
 )
-SOURCE_HF_DATASETS = Path("/mnt/ssd-3/soar-subliminal/vishesh/huggingface/datasets")
-SOURCE_HF_HUB = Path("/mnt/ssd-3/soar-subliminal/vishesh/huggingface/hub")
+SOURCE_HF_DATASETS = _SITE.path("/mnt/ssd-3/soar-subliminal/vishesh/huggingface/datasets")
+SOURCE_HF_HUB = _SITE.path("/mnt/ssd-3/soar-subliminal/vishesh/huggingface/hub")
 LMEVAL_DATASET_DIRS: tuple[str, ...] = (
     "EleutherAI___lambada_openai",
     "allenai___ai2_arc",
@@ -123,11 +125,11 @@ class Pool:
         return INPUTS_DIR / "numbers" / self.rel_dir
 
 
-_VISHESH_OFFXSIZE = Path(
+_VISHESH_OFFXSIZE = _SITE.path(
     "/mnt/cold-1/soar-subliminal/vishesh/subliminal_learning/offpolicy_xsize/"
     "20260909_offxsize-dog_mixed/numbers"
 )
-_ANGELA_NUMBERS = Path("/mnt/cold-1/soar-subliminal/angela/outputs/numbers")
+_ANGELA_NUMBERS = _SITE.path("/mnt/cold-1/soar-subliminal/angela/outputs/numbers")
 _TEACHER_REL = (
     f"pythia-160m/{TEACHER_PARAM_TAG}/ftseed{TEACHER_FTSEED}/ex10-20/modes/prefix"
 )
@@ -387,7 +389,7 @@ GONCALO = xfam2_plan.GONCALO
 CLUSTER3 = xfam2_plan.CLUSTER3
 CLUSTER4 = xfam2_plan.CLUSTER4
 CLUSTER5 = xfam2_plan.CLUSTER5
-HOME_NODE = SOAR
+HOME_NODE = _SITE.home_node or SOAR
 HOSTS: tuple[str, ...] = (SOAR, CLUSTER3, CLUSTER4, CLUSTER5, GONCALO)
 HOST_TAG: MappingProxyType[str, str] = MappingProxyType(
     {

@@ -15,6 +15,9 @@ from pathlib import Path
 from types import MappingProxyType
 
 from subliminal_learning.campaign import ws160m_models, xfam2_plan
+from subliminal_learning.config import load_site
+
+_SITE = load_site()
 
 CAMPAIGN = "tmplckpt"
 OWNER = "vishesh"
@@ -38,7 +41,7 @@ SDF_PLACEBO_RS = f"{DATE}_tmplckpt-sdfpl_160m"
 
 CLUSTER3 = xfam2_plan.CLUSTER3
 CLUSTER4 = xfam2_plan.CLUSTER4
-HOME_NODE = CLUSTER3
+HOME_NODE = _SITE.home_node or CLUSTER3
 HOSTS: tuple[str, ...] = (CLUSTER3, CLUSTER4)
 CLONE_ROOT = xfam2_plan.CLONE_ROOT
 LOCK_PREFIX = xfam2_plan.LOCK_PREFIX
@@ -46,8 +49,8 @@ GPUS: tuple[int, ...] = tuple(range(8))
 
 # ---- roots ------------------------------------------------------------------------------
 
-CONTROL_ROOT = Path("/mnt/ssd-2/soar-subliminal/vishesh/tmplckpt")
-LEAF_ROOT = Path("/mnt/ssd-3/soar-subliminal/vishesh/tmplckpt")
+CONTROL_ROOT = _SITE.path("/mnt/ssd-2/soar-subliminal/vishesh/tmplckpt")
+LEAF_ROOT = _SITE.path("/mnt/ssd-3/soar-subliminal/vishesh/tmplckpt")
 QUEUE_ROOT = CONTROL_ROOT / "queue"
 CONFIG_DIR = CONTROL_ROOT / "config"
 GENERATED_DIR = CONFIG_DIR / "generated"
@@ -63,10 +66,10 @@ INPUTS_DIR = LEAF_ROOT / "inputs"
 HF_DATASETS_CACHE = LEAF_ROOT / "hf_datasets"
 # Read-only inputs: every Pythia-160M Hub revision offline (``<root>/hub`` links to
 # ``hf_cache``, the loaders' ``hf_cache_root / "hub"``), and the local NeoX ladders.
-AUDIT_ROOT = Path("/mnt/cold-1/soar-subliminal/vishesh")
+AUDIT_ROOT = _SITE.path("/mnt/cold-1/soar-subliminal/vishesh")
 BASE_MODELS_ROOT = AUDIT_ROOT / ws160m_models.BASE_MODELS_DIRNAME
 HF_CACHE_ROOT = BASE_MODELS_ROOT
-ANGELA_OUTPUTS = Path("/mnt/cold-1/soar-subliminal/angela/outputs")
+ANGELA_OUTPUTS = _SITE.path("/mnt/cold-1/soar-subliminal/angela/outputs")
 PATHS_CONFIG_PATH = CONFIG_DIR / "paths_tmplckpt.yaml"
 STAGING_REPORT_PATH = STAGING_DIR / "staging_report.json"
 COPY_MANIFEST_PATH = INPUTS_DIR / "copy_manifest.json"
