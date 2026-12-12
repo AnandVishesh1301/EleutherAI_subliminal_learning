@@ -18,7 +18,11 @@ from subliminal_learning.jobqueue import labkit, store
 from subliminal_learning.jobqueue.gpu import GpuManager, GpuSlot
 from subliminal_learning.jobqueue.model import Job
 from subliminal_learning.jobqueue.paths import localize
-from subliminal_learning.jobqueue.worker import ElasticRun, _drop_env, run_pool
+from subliminal_learning.jobqueue.worker import (
+    ElasticRun,
+    _drop_env,
+    run_pool,
+)
 
 # LabKit's own run-set id rule (labkit domain/runset.py RUN_SET_ID_RE).
 LAB_RUN_SET_ID = re.compile(r"^\d{8}_[a-z0-9][a-z0-9-]*(?:_[a-z0-9][a-z0-9.-]*)*$")
@@ -203,7 +207,10 @@ def test_supervise_once_skips_when_labkit_is_unreadable(tmp_path):
     sdir = labkit.state_dir(tmp_path, "camp")
     sdir.mkdir(parents=True)
     (sdir / "supervisor.json").write_text(json.dumps({"batches": [{"run_set_id": "b1", "kind": "pool"}]}))
-    failing = lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "boom")  # noqa: E731
+
+    def failing(argv, **kw):
+        return subprocess.CompletedProcess(argv, 1, "", "boom")
+
     assert labkit.supervise_once(_cfg(tmp_path), run=failing) is None
 
 
