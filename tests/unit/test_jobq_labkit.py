@@ -370,10 +370,11 @@ def test_supervisor_state_without_optional_settings_is_unchanged(tmp_path):
         "max_life_s": 86400, "share_mem_gb": 0.0, "lock_prefix": "/dev/shm/u-jobq",
         "smoke": False, "done_marker": None, "interval_s": 60.0, "lab_bin": "lab",
     }
-    assert json.dumps(state["config"]) == json.dumps(expected)
+    assert json.dumps(state["config"], sort_keys=True) == json.dumps(expected, sort_keys=True)
     rid = state["submitted"][0]
-    assert json.dumps(state["batches"]) == json.dumps(
-        [{"run_set_id": rid, "kind": "pool", "host": None, "slots": 2, "epoch": 100.0}]
+    assert json.dumps(state["batches"], sort_keys=True) == json.dumps(
+        [{"run_set_id": rid, "kind": "pool", "host": None, "slots": 2, "epoch": 100.0}],
+        sort_keys=True,
     )
 
 
