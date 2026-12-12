@@ -17,7 +17,9 @@ The supervisor (``jobq labkit-supervise``, one per campaign, tmux) submits batch
 while the campaign's queues hold claimable work, within the campaign's GPU share and a
 pending-pool limit, and backs off when pools keep failing to start. Pools exit 0 when
 idle, paused or past ``max_life_s``; the supervisor submits new ones when demand comes
-back. State lives under ``<root>/labkit/<campaign>/``: ``supervisor.json``,
+back. Once a batch has ended and every pool record that names it is final, the
+supervisor moves it out of LabKit's queue with ``lab archive`` (its own batches only;
+a refusal is logged and retried, never fatal). State lives under ``<root>/labkit/<campaign>/``: ``supervisor.json``,
 ``pools/<identity>.json`` and ``PAUSED``. Batch specs are written untracked under
 ``<repo>/.lab_specs/`` (``lab submit`` reads the spec from inside the repo it pins).
 """
@@ -63,6 +65,8 @@ CRASH_BACKOFF_S = 1800.0
 # LabKit's rc of a job it cancelled (`lab cancel`): a pause, not a crash.
 LAB_EXIT_CANCELLED = -15
 SUBMIT_HISTORY = 50
+# Passes an ended batch is retried with `lab archive` before the supervisor gives up.
+ARCHIVE_TRIES = 20
 DEFAULT_LOCK_PREFIX = f"/dev/shm/{getpass.getuser()}-jobq"
 # Removed from a cell's environment: LabKit's PYTHONPATH points at the POOL's pin, and
 # the LAB_* variables describe the pool job, not the cell.
@@ -293,11 +297,21 @@ def _home_rel(path: Path) -> str:
         return str(p)
 
 
+def _batch_slug(cfg: LabkitConfig) -> str:
+    return _SLUG_UNSAFE.sub("-", cfg.name.lower()).strip("-") or "campaign"
+
+
 def batch_run_set_id(cfg: LabkitConfig, n: int, day: str) -> str:
     """``<YYYYMMDD>_jobq-<campaign>_b<NNNN>[_smoke]``: a valid LabKit run-set id."""
-    slug = _SLUG_UNSAFE.sub("-", cfg.name.lower()).strip("-") or "campaign"
-    rid = f"{day}_jobq-{slug}_b{n:04d}"
+    rid = f"{day}_jobq-{_batch_slug(cfg)}_b{n:04d}"
     return rid + "_smoke" if cfg.smoke else rid
+
+
+def own_batch(cfg: LabkitConfig, run_set_id: str) -> bool:
+    """Whether ``run_set_id`` has the shape of one of this campaign's batch ids."""
+    smoke = "_smoke" if cfg.smoke else ""
+    pattern = rf"\d{{8}}_jobq-{re.escape(_batch_slug(cfg))}_b\d{{4}}{smoke}"
+    return re.fullmatch(pattern, run_set_id) is not None
 
 
 def batch_spec(
@@ -422,6 +436,40 @@ def cancel(cfg: LabkitConfig, run_set_id: str, jobkey: str | None = None, run: C
     return ok
 
 
+def archive_batch(cfg: LabkitConfig, run_set_id: str, run: Callable = subprocess.run) -> bool:
+    """``lab archive <run_set>`` for one of this campaign's batches; whether it moved.
+
+    Never touches a run-set that is not this campaign's batch; a refusal is logged.
+    """
+    if not own_batch(cfg, run_set_id):
+        logger.error("not archiving {}: not a batch of campaign {}", run_set_id, cfg.name)
+        return False
+    out = _lab(cfg, ["archive", run_set_id], run)
+    ok = out is not None and out.returncode == 0
+    if not ok and out is not None:
+        logger.warning("lab archive {} rc={} stderr={!r}", run_set_id, out.returncode, out.stderr[-500:])
+    return ok
+
+
+def archivable(ended: Iterable[str], records: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    """Ended batches whose pool records are all final (pure).
+
+    A batch is archived only after every pool record that names it has ended or been
+    released, so the claims of its dead pools were swept first. A sweep batch has no
+    pool records and is archivable as soon as it ends.
+
+    Args:
+        ended: Run-set ids of batches whose LabKit jobs all ended.
+        records: Pool records by identity.
+    """
+    open_batches = {
+        rec.get("lab_run_set_id")
+        for rec in records.values()
+        if not (rec.get("ended_utc") or rec.get("released_utc"))
+    }
+    return [rs for rs in ended if rs not in open_batches]
+
+
 def _epoch(iso_text: str | None) -> float | None:
     if not iso_text:
         return None
@@ -542,6 +590,7 @@ def supervise_once(cfg: LabkitConfig, run: Callable = subprocess.run, now: float
     sdir = state_dir(cfg.root, cfg.name)
     prev = elastic.read_json(sdir / "supervisor.json") or {}
     batches = [dict(b) for b in prev.get("batches") or []]
+    ended = [dict(e) for e in prev.get("ended_batches") or []]
     outcomes = list(prev.get("outcomes") or [])
     rows: dict[str, list[dict]] = {}
     for b in batches:
@@ -559,6 +608,7 @@ def supervise_once(cfg: LabkitConfig, run: Callable = subprocess.run, now: float
                     for r in brows
                     if r.get("rc") != LAB_EXIT_CANCELLED
                 ]
+            ended.append({"run_set_id": b["run_set_id"], "tries": 0})
             continue
         active.append(b)
     active_ids = {b["run_set_id"] for b in active}
@@ -578,6 +628,17 @@ def supervise_once(cfg: LabkitConfig, run: Callable = subprocess.run, now: float
     for node in dead:
         if not holders.get(node):
             write_pool_record(cfg.root, cfg.name, node, released_utc=store.now_iso())
+    ready = set(archivable([e["run_set_id"] for e in ended], records))
+    archived, still_ended = [], []
+    for e in ended:
+        if e["run_set_id"] in ready and archive_batch(cfg, e["run_set_id"], run):
+            archived.append(e["run_set_id"])
+            continue
+        e["tries"] = int(e.get("tries") or 0) + (e["run_set_id"] in ready)
+        if e["tries"] >= ARCHIVE_TRIES:
+            logger.error("giving up archiving {} after {} tries", e["run_set_id"], e["tries"])
+            continue
+        still_ended.append(e)
     remote = [
         h for h in sweep_hosts
         if h != here and not any(b["kind"] == SWEEP_STAGE and b.get("host") == h for b in active)
@@ -616,6 +677,8 @@ def supervise_once(cfg: LabkitConfig, run: Callable = subprocess.run, now: float
         "crash_loop": crashing,
         "next_batch": next_batch,
         "batches": active,
+        "ended_batches": still_ended,
+        "archived": archived,
         "outcomes": outcomes[-SUBMIT_HISTORY:],
     }
     store.mkdir_open(sdir)
@@ -628,10 +691,10 @@ def supervise(cfg: LabkitConfig, run: Callable = subprocess.run, max_passes: int
     passes = 0
     while cfg.done_marker is None or not Path(cfg.done_marker).exists():
         state = supervise_once(cfg, run)
-        if state is not None and (state["submitted"] or state["swept_claims"]):
+        if state is not None and (state["submitted"] or state["swept_claims"] or state["archived"]):
             logger.info(
-                "{}: submitted {} swept {} (running {} / pending {} pools, pending cells {}{})",
-                cfg.name, state["submitted"], state["swept_claims"], state["running_pools"],
+                "{}: submitted {} swept {} archived {} (running {} / pending {} pools, pending cells {}{})",
+                cfg.name, state["submitted"], state["swept_claims"], state["archived"], state["running_pools"],
                 state["pending_pools"], state["unpinned_pending"],
                 f", held back: {state['held_back']}" if state["held_back"] else "",
             )
