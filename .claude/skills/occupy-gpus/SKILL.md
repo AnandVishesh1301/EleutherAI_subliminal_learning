@@ -1,6 +1,7 @@
 ---
 name: occupy-gpus
 description: >-
+  Dormant (A40 fleet only, unreachable since 2026-11; see .claude/rules/labkit-fleet.md).
   Reclaim Angela-only GPUs on the shared node goncalo-temp-1 (a40-cluster-2)
   by launching tools/occupy_gpus.py over SSH from soar — never on vishesh-held
   or mixed GPUs, and never on any other node (soar-subliminal-0/2/3 and
@@ -18,6 +19,10 @@ when_to_use: >-
 ---
 
 # Occupy / reclaim Angela GPUs (goncalo-temp-1 only)
+
+> **Status: dormant (2026-12-12).** This skill operates the A40 SSH fleet (soar, goncalo,
+> cluster-3/4/5) and its `/mnt` mounts, unreachable since 2026-11; keep it for when that
+> fleet returns. Current fleet: `.claude/rules/labkit-fleet.md`. On the LabKit fleet use `lab hold` (LabKit README § Holds); never run `tools/occupy_gpus.py` on LabKit nodes.
 
 **Invoke via:** `/occupy-gpus` (user-typed), or autonomously when intent is
 clear (`when_to_use` above — loosened 2026-09-16 from user-typed-only so an
