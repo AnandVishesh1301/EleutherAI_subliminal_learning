@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 import pytest
+import yaml
 
 from subliminal_learning.jobqueue import labkit, store
 from subliminal_learning.jobqueue.gpu import GpuManager, GpuSlot
@@ -193,6 +194,42 @@ def test_labkit_supervise_cli_passes_the_hold_options(tmp_path, monkeypatch):
     assert [(c.use_held, c.hold_label) for c in seen] == [(False, ""), (True, "distrec")]
     label_only = runner.invoke(jobq_cli.app, [*args, "--hold-label", "distrec"])
     assert isinstance(label_only.exception, ValueError) and len(seen) == 2
+    pinned = runner.invoke(jobq_cli.app, [*args, "--explicit-gpus", "4, 0,2", "--max-gpus", "3"])
+    assert pinned.exit_code == 0 and seen[-1].explicit_gpus == (4, 0, 2)
+    assert seen[0].explicit_gpus == ()
+    too_many = runner.invoke(jobq_cli.app, [*args, "--explicit-gpus", "4,0,2"])
+    assert isinstance(too_many.exception, ValueError) and len(seen) == 3
+
+
+# Key of LabKit's Requirements (labkit domain/jobs.py): explicit_gpus, one node, len == gpus.
+def test_pinned_pool_batch_spec_names_one_gpu_next_to_the_hold_keys(tmp_path):
+    cfg = _cfg(
+        tmp_path, nodes=("tars",), explicit_gpus=(4, 0, 2), use_held=True, hold_label="distrec",
+    )
+    pool = labkit.batch_spec(cfg, "20261211_jobq-camp_b0007", 1, gpu=0)["stages"][0]
+    assert pool["grid"] == {"slot": [0]}
+    assert pool["requirements"] == {
+        "gpus": 1, "cpus": 4, "nodes": ["tars"], "use_held": True, "hold_label": "distrec",
+        "explicit_gpus": [0],
+    }
+    sweep = labkit.batch_spec(cfg, "20261211_jobq-camp_b0008", 1, sweep_host="tars")["stages"][0]
+    assert sweep["requirements"] == {"gpus": 0, "cpus": 1, "nodes": ["tars"]}
+    with pytest.raises(ValueError, match="one pool"):
+        labkit.batch_spec(cfg, "20261211_jobq-camp_b0009", 2, gpu=0)
+
+
+@pytest.mark.parametrize(
+    ("over", "match"),
+    [
+        ({"nodes": ("tars", "viki"), "explicit_gpus": (0, 1), "max_gpus": 2}, "one node"),
+        ({"nodes": ("tars",), "explicit_gpus": (0, 0), "max_gpus": 1}, "unique"),
+        ({"nodes": ("tars",), "explicit_gpus": (-1, 0), "max_gpus": 1}, "unique"),
+        ({"nodes": ("tars",), "explicit_gpus": (0, 1), "max_gpus": 3}, "max_gpus"),
+    ],
+)
+def test_explicit_gpus_invalid_settings_raise(tmp_path, over, match):
+    with pytest.raises(ValueError, match=match):
+        _cfg(tmp_path, **over)
 
 
 def test_sweep_batch_is_one_cpu_cell_on_that_host(tmp_path):
@@ -296,6 +333,93 @@ def test_supervise_once_skips_when_labkit_is_unreadable(tmp_path):
         return subprocess.CompletedProcess(argv, 1, "", "boom")
 
     assert labkit.supervise_once(_cfg(tmp_path), run=failing) is None
+
+
+def _fake_lab(job_states: dict[str, str], submitted: list[dict]):
+    """A ``lab`` whose ``ps`` shows one pool job per batch named in ``job_states``."""
+
+    def run(argv, **kw):
+        if argv[1] == "submit":
+            spec = yaml.safe_load(Path(argv[2]).read_text())
+            submitted.append(spec)
+            out = json.dumps({"run_set_id": spec["run_set_id"]})
+            return subprocess.CompletedProcess(argv, 0, out, "")
+        rows = []
+        if argv[1] == "ps" and argv[2] in job_states:
+            rows = [{"job": "pool.slot-0", "state": job_states[argv[2]], "attempt": 0}]
+        return subprocess.CompletedProcess(argv, 0, json.dumps(rows), "")
+
+    return run
+
+
+def _pins(batches: list[dict]) -> dict[str, list[int]]:
+    return {b["run_set_id"]: b["explicit_gpus"] for b in batches}
+
+
+def test_supervisor_state_without_optional_settings_is_unchanged(tmp_path):
+    cfg = _cfg(tmp_path, lock_prefix="/dev/shm/u-jobq")
+    store.create_queue(tmp_path, "work")
+    store.append_jobs(tmp_path, "work", [Job(f"j{i}", "true") for i in range(5)])
+    labkit.supervise_once(cfg, run=_fake_lab({}, []), now=100.0)
+    state = json.loads((labkit.state_dir(tmp_path, "camp") / "supervisor.json").read_text())
+    expected = {
+        "root": str(tmp_path), "name": "camp", "repo": str(tmp_path / "repo"),
+        "code_sha": "a" * 40, "project": "demo", "policy_template": str(tmp_path / "t.json"),
+        "nodes": ["tars", "viki"], "queues": None, "workers_per_gpu": 4, "cpus": 4,
+        "max_gpus": 3, "max_pending_pools": 2, "priority": 0, "idle_exit_s": 600,
+        "max_life_s": 86400, "share_mem_gb": 0.0, "lock_prefix": "/dev/shm/u-jobq",
+        "smoke": False, "done_marker": None, "interval_s": 60.0, "lab_bin": "lab",
+    }
+    assert json.dumps(state["config"]) == json.dumps(expected)
+    rid = state["submitted"][0]
+    assert json.dumps(state["batches"]) == json.dumps(
+        [{"run_set_id": rid, "kind": "pool", "host": None, "slots": 2, "epoch": 100.0}]
+    )
+
+
+def test_free_explicit_gpus_skips_indices_of_active_batches(tmp_path):
+    cfg = _cfg(tmp_path, nodes=("tars",), explicit_gpus=(4, 0, 2), max_gpus=3)
+    active = [
+        {"run_set_id": "b1", "kind": "pool", "explicit_gpus": [0]},
+        {"run_set_id": "b2", "kind": "sweep", "host": "tars"},
+        {"run_set_id": "b3", "kind": "pool", "slots": 2},
+    ]
+    assert labkit.free_explicit_gpus(cfg, active) == [4, 2]
+    assert labkit.free_explicit_gpus(cfg, []) == [4, 0, 2]
+
+
+def test_supervise_once_pins_one_gpu_per_pool_and_reuses_only_a_freed_one(tmp_path):
+    kw = {
+        "nodes": ("tars",), "explicit_gpus": (4, 0, 2), "max_gpus": 3, "max_pending_pools": 3,
+        "workers_per_gpu": 1, "use_held": True, "hold_label": "distrec",
+    }
+    store.create_queue(tmp_path, "work")
+    store.append_jobs(tmp_path, "work", [Job(f"j{i}", "true") for i in range(9)])
+    job_states: dict[str, str] = {}
+    submitted: list[dict] = []
+    lab = _fake_lab(job_states, submitted)
+
+    first = labkit.supervise_once(_cfg(tmp_path, **kw), run=lab)
+    reqs = [s["stages"][0]["requirements"] for s in submitted]
+    assert [r["explicit_gpus"] for r in reqs] == [[4], [0], [2]]
+    assert all(r["use_held"] is True and r["hold_label"] == "distrec" for r in reqs)
+    assert all(s["stages"][0]["grid"] == {"slot": [0]} for s in submitted)
+    assert list(_pins(first["batches"]).values()) == [[4], [0], [2]]
+
+    # LabKit shows no job yet, so only the recorded assignment says the GPUs are taken; a
+    # restarted supervisor (a new config object, state read from disk) must not re-assign.
+    restarted = labkit.supervise_once(_cfg(tmp_path, **kw), run=lab)
+    assert restarted["submitted"] == [] and len(submitted) == 3
+    assert _pins(restarted["batches"]) == _pins(first["batches"])
+
+    by_gpu = {pins[0]: rid for rid, pins in _pins(first["batches"]).items()}
+    job_states.update({by_gpu[4]: "running", by_gpu[0]: "done", by_gpu[2]: "pending"})
+    topped_up = labkit.supervise_once(_cfg(tmp_path, **kw), run=lab)
+    assert len(topped_up["submitted"]) == 1 and len(submitted) == 4
+    assert submitted[-1]["stages"][0]["requirements"]["explicit_gpus"] == [0]
+    pins = _pins(topped_up["batches"])
+    assert by_gpu[0] not in pins
+    assert sorted(g for gpus in pins.values() for g in gpus) == [0, 2, 4]
 
 
 # ------------------------- same-host sweep -------------------------

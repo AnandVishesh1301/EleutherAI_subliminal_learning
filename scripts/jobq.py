@@ -667,6 +667,11 @@ def labkit_supervise(
     hold_label: str = typer.Option(
         "", "--hold-label", help="Only take over holds with this label (needs --use-held)."
     ),
+    explicit_gpus: str = typer.Option(
+        None, "--explicit-gpus",
+        help="Comma list of GPU indices on the one node in --nodes; each pool is pinned to one "
+        "of them (--max-gpus must not exceed their count).",
+    ),
     lock_prefix: str = typer.Option(labkit_layer.DEFAULT_LOCK_PREFIX, "--lock-prefix"),
     smoke: bool = typer.Option(False, "--smoke", help="Batches are LabKit smoke run-sets."),
     done_marker: Path = typer.Option(None, "--done-marker", help="Exit once this file exists."),
@@ -681,7 +686,8 @@ def labkit_supervise(
         workers_per_gpu=workers_per_gpu, cpus=cpus, max_gpus=max_gpus,
         max_pending_pools=max_pending_pools, priority=priority, idle_exit_s=idle_exit_s,
         max_life_s=max_life_s, share_mem_gb=share_mem_gb, use_held=use_held,
-        hold_label=hold_label, lock_prefix=lock_prefix,
+        hold_label=hold_label, explicit_gpus=tuple(int(g) for g in _csv(explicit_gpus) or ()),
+        lock_prefix=lock_prefix,
         smoke=smoke, done_marker=done_marker, interval_s=interval_s, lab_bin=lab_bin,
     )
     if not cfg.policy_template.exists():

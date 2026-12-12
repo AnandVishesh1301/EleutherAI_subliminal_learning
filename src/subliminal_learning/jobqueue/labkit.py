@@ -19,7 +19,9 @@ pending-pool limit, and backs off when pools keep failing to start. Pools exit 0
 idle, paused or past ``max_life_s``; the supervisor submits new ones when demand comes
 back. Once a batch has ended and every pool record that names it is final, the
 supervisor moves it out of LabKit's queue with ``lab archive`` (its own batches only;
-a refusal is logged and retried, never fatal). State lives under ``<root>/labkit/<campaign>/``: ``supervisor.json``,
+a refusal is logged and retried, never fatal). With ``explicit_gpus`` every pool is its
+own one-cell batch pinned to one listed GPU index, and an index stays taken while its
+batch is active in ``supervisor.json``. State lives under ``<root>/labkit/<campaign>/``: ``supervisor.json``,
 ``pools/<identity>.json`` and ``PAUSED``. Batch specs are written untracked under
 ``<repo>/.lab_specs/`` (``lab submit`` reads the spec from inside the repo it pins).
 """
@@ -67,6 +69,8 @@ LAB_EXIT_CANCELLED = -15
 SUBMIT_HISTORY = 50
 # Passes an ended batch is retried with `lab archive` before the supervisor gives up.
 ARCHIVE_TRIES = 20
+# Settings ``supervisor.json`` records only when set, so it is unchanged without them.
+STATE_OPTIONAL = frozenset({"use_held", "hold_label", "explicit_gpus"})
 DEFAULT_LOCK_PREFIX = f"/dev/shm/{getpass.getuser()}-jobq"
 # Removed from a cell's environment: LabKit's PYTHONPATH points at the POOL's pin, and
 # the LAB_* variables describe the pool job, not the cell.
@@ -251,6 +255,8 @@ class LabkitConfig:
         use_held: Pools may take over GPUs this user holds with ``lab hold``; LabKit
             stops only the holder of the GPU a pool gets. Free GPUs stay eligible.
         hold_label: Only take over holds with this label (needs ``use_held``).
+        explicit_gpus: GPU indices on the one node in ``nodes``; each pool is pinned to
+            one of them (LabKit's ``explicit_gpus``) and no other GPU is ever used.
         lock_prefix: Node-local GPU slot lock prefix of the pools.
         smoke: Batches are LabKit smoke run-sets (``_smoke`` ids, ``smoke/`` tree).
         done_marker: The supervisor exits once this file exists.
@@ -276,6 +282,7 @@ class LabkitConfig:
     share_mem_gb: float = 0.0
     use_held: bool = False
     hold_label: str = ""
+    explicit_gpus: tuple[int, ...] = ()
     lock_prefix: str = DEFAULT_LOCK_PREFIX
     smoke: bool = False
     done_marker: Path | None = None
@@ -293,6 +300,15 @@ class LabkitConfig:
             raise ValueError(f"code_sha must be a commit hash: {self.code_sha!r}")
         if self.hold_label and not self.use_held:
             raise ValueError(f"hold_label {self.hold_label!r} needs use_held")
+        if self.explicit_gpus:
+            if len(self.nodes) != 1:
+                raise ValueError("explicit_gpus needs exactly one node")
+            if len(set(self.explicit_gpus)) != len(self.explicit_gpus) or min(self.explicit_gpus) < 0:
+                raise ValueError(f"explicit_gpus must be unique indices >= 0: {self.explicit_gpus!r}")
+            if self.max_gpus > len(self.explicit_gpus):
+                raise ValueError(
+                    f"max_gpus {self.max_gpus} exceeds the {len(self.explicit_gpus)} explicit_gpus"
+                )
 
 
 def _home_rel(path: Path) -> str:
@@ -322,9 +338,22 @@ def own_batch(cfg: LabkitConfig, run_set_id: str) -> bool:
 
 
 def batch_spec(
-    cfg: LabkitConfig, run_set_id: str, slots: int, sweep_host: str | None = None
+    cfg: LabkitConfig,
+    run_set_id: str,
+    slots: int,
+    sweep_host: str | None = None,
+    gpu: int | None = None,
 ) -> dict[str, Any]:
-    """LabKit run-set spec for ``slots`` pools, or one CPU sweep pinned to a host."""
+    """LabKit run-set spec for ``slots`` pools, or one CPU sweep pinned to a host.
+
+    Args:
+        gpu: Pin the batch's one pool to this GPU index of the node.
+
+    Raises:
+        ValueError: ``gpu`` is given for more than one pool.
+    """
+    if gpu is not None and slots != 1:
+        raise ValueError(f"a pinned batch holds one pool, not {slots}")
     params = {
         "root": _home_rel(cfg.root),
         "name": cfg.name,
@@ -345,6 +374,8 @@ def batch_spec(
             req["use_held"] = True
             if cfg.hold_label:
                 req["hold_label"] = cfg.hold_label
+        if gpu is not None:
+            req["explicit_gpus"] = [gpu]
         stage = {
             "name": POOL_STAGE,
             "module": POOL_MODULE,
@@ -542,7 +573,7 @@ class PassPlan:
     """What one supervisor pass decided.
 
     Attributes:
-        pools: Pools to submit (one batch).
+        pools: Pools to submit (one batch; one batch per pool with ``explicit_gpus``).
         running: This campaign's running pool jobs before submitting.
         pending: This campaign's pending pool jobs before submitting.
         reason: Why fewer pools than wanted were submitted ("" if none held back).
@@ -576,6 +607,12 @@ def plan_pass(
     if pools < wanted:
         reason = "pending-pool limit" if slots <= pools else "GPU budget"
     return PassPlan(pools, running, pending, reason)
+
+
+def free_explicit_gpus(cfg: LabkitConfig, active: Iterable[Mapping[str, Any]]) -> list[int]:
+    """Listed GPU indices that no active batch of this campaign is pinned to (pure)."""
+    taken = {g for b in active for g in b.get("explicit_gpus") or ()}
+    return [g for g in cfg.explicit_gpus if g not in taken]
 
 
 def _today() -> str:
@@ -660,19 +697,30 @@ def supervise_once(cfg: LabkitConfig, run: Callable = subprocess.run, now: float
     plan = plan_pass(cfg, pool_rows, unpinned, paused_path(cfg.root, cfg.name).exists(), crashing)
     next_batch = int(prev.get("next_batch") or 1)
     submitted = []
-    requests = [(h, 1) for h in remote] + ([(None, plan.pools)] if plan.pools else [])
-    for host, slots in requests:
+    requests: list[tuple[str | None, int, int | None]] = [(h, 1, None) for h in remote]
+    if cfg.explicit_gpus:
+        requests += [(None, 1, g) for g in free_explicit_gpus(cfg, active)[: plan.pools]]
+    elif plan.pools:
+        requests.append((None, plan.pools, None))
+    for host, slots, gpu in requests:
         rid = batch_run_set_id(cfg, next_batch, _today())
         next_batch += 1
-        spec_path = write_spec(cfg, batch_spec(cfg, rid, slots, sweep_host=host))
+        spec_path = write_spec(cfg, batch_spec(cfg, rid, slots, sweep_host=host, gpu=gpu))
         got = submit_batch(cfg, spec_path, run)
         if got is None:
             continue
         kind = SWEEP_STAGE if host else POOL_STAGE
-        active.append({"run_set_id": got, "kind": kind, "host": host, "slots": slots, "epoch": now})
+        batch = {"run_set_id": got, "kind": kind, "host": host, "slots": slots, "epoch": now}
+        if gpu is not None:
+            batch["explicit_gpus"] = [gpu]
+        active.append(batch)
         submitted.append(got)
     state = {
-        "config": {k: (str(v) if isinstance(v, Path) else v) for k, v in asdict(cfg).items()},
+        "config": {
+            k: (str(v) if isinstance(v, Path) else v)
+            for k, v in asdict(cfg).items()
+            if v or k not in STATE_OPTIONAL
+        },
         "host": here,
         "pid": os.getpid(),
         "updated_utc": store.now_iso(),
