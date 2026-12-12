@@ -11,12 +11,15 @@ subdir mixes both users' queues.
 Subcommands: ``submit`` / ``work`` / ``status`` / ``requeue`` / ``release`` / ``stop`` /
 ``wait``, plus the Slurm layer (``jobqueue/slurm.py``): ``work --slurm`` inside a
 ``lab submit`` job, ``slurm-supervise`` / ``slurm-pause`` / ``slurm-resume`` /
-``slurm-status`` on the login node. See ARCHITECTURE.md ("Job queue framework") for the
-layout and a worked example.
+``slurm-status`` on the login node; and the LabKit layer (``jobqueue/labkit.py``):
+pools as LabKit jobs (``scripts.jobq_labkit_pool``, or ``work --labkit`` by hand),
+``labkit-supervise`` / ``labkit-pause`` / ``labkit-resume`` / ``labkit-status``. See
+ARCHITECTURE.md ("Job queue framework") for the layout and a worked example.
 """
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import typer
@@ -25,6 +28,7 @@ from dotenv import load_dotenv
 from loguru import logger
 
 from subliminal_learning.config import resolve_queue_root
+from subliminal_learning.jobqueue import labkit as labkit_layer
 from subliminal_learning.jobqueue import slurm as slurm_layer
 from subliminal_learning.jobqueue import store, yielding
 from subliminal_learning.jobqueue.gpu import (
@@ -191,15 +195,35 @@ def work(
         1800.0, "--claim-margin-s", help="With --slurm: stop claiming this long before the end."
     ),
     idle_exit_s: float = typer.Option(
-        900.0, "--idle-exit-s", help="With --slurm: exit after this long with nothing to run."
+        900.0, "--idle-exit-s", help="With --slurm/--labkit: exit after this long with nothing to run."
+    ),
+    labkit: bool = typer.Option(
+        False,
+        "--labkit",
+        help="Run as a LabKit pool (inside a LabKit job): identity from the job, GPUs = "
+        "the job's, closes when idle/paused/past --max-life-s, SIGTERM requeues running "
+        "cells without charging an attempt. Batches normally start pools through "
+        "scripts.jobq_labkit_pool; this flag is the same pool by hand.",
+    ),
+    labkit_name: str = typer.Option(None, "--labkit-name", help="With --labkit: campaign name."),
+    max_life_s: float = typer.Option(
+        86400.0, "--max-life-s", help="With --labkit: stop claiming after this long (0 = never)."
     ),
 ) -> None:
-    """Run the foreground worker pool on THIS node (tmux pane, or one Slurm job with --slurm)."""
+    """Run the foreground worker pool on THIS node (tmux pane, or a Slurm/LabKit job)."""
     load_dotenv()
     configure_loguru()
     root = _root(root)
     q = [x.strip() for x in queues.split(",") if x.strip()] if queues else None
     hostname, limits = None, None
+    if slurm and labkit:
+        raise typer.BadParameter("--slurm and --labkit are exclusive")
+    if labkit:
+        if not (labkit_name and policy_template):
+            raise typer.BadParameter("--labkit needs --labkit-name and --policy-template")
+        hostname, limits = labkit_layer.prepare_pool(
+            root, labkit_name, policy_template, idle_exit_s=idle_exit_s, max_life_s=max_life_s
+        )
     if slurm:
         if not (slurm_name and policy_template and walltime_s):
             raise typer.BadParameter("--slurm needs --slurm-name, --policy-template and --walltime-s")
@@ -235,11 +259,16 @@ def work(
             slurm_layer.write_pool_record(
                 root, slurm_name, hostname, ended_utc=store.now_iso(), exit_reason="error"
             )
+        if labkit:
+            labkit_layer.write_pool_record(
+                root, labkit_name, hostname, ended_utc=store.now_iso(), exit_reason="error"
+            )
         raise
-    if slurm:
-        slurm_layer.write_pool_record(
+    if slurm or labkit:
+        writer = slurm_layer.write_pool_record if slurm else labkit_layer.write_pool_record
+        writer(
             root,
-            slurm_name,
+            slurm_name if slurm else labkit_name,
             hostname,
             ended_utc=store.now_iso(),
             exit_reason=outcome.reason,
@@ -577,6 +606,145 @@ def slurm_status(
             f"  pool {node} job={rec.get('slurm_job_id')} state={job.state if job else 'gone'} "
             f"host={rec.get('host')} gpus={rec.get('gpus')} claim_until={rec.get('claim_until_utc')}"
         )
+    for q in store.list_queues(root):
+        st = store.queue_status(root, q)
+        typer.echo(
+            f"  {q}: pending={st['pending']} running={st['running']} "
+            f"done={st['done']} failed={st['failed']}"
+        )
+
+
+# --------------------------- LabKit layer ---------------------------
+
+LK_NAME_HELP = "Campaign name (state under <root>/labkit/<name>/, LabKit batches <date>_jobq-<name>_b<N>)."
+
+
+def _csv(text: str | None) -> tuple[str, ...] | None:
+    return tuple(x.strip() for x in text.split(",") if x.strip()) if text else None
+
+
+def _labkit_cfg(
+    root: Path | None, name: str, repo: Path, code_sha: str, project: str | None,
+    policy_template: Path, nodes: str, queues: str | None, **kw,
+) -> labkit_layer.LabkitConfig:
+    repo = repo.resolve()
+    return labkit_layer.LabkitConfig(
+        root=_root(root),
+        name=name,
+        repo=repo,
+        code_sha=code_sha,
+        project=project or re.sub(r"[^a-z0-9-]+", "-", repo.name.lower()).strip("-"),
+        policy_template=policy_template.resolve(),
+        nodes=_csv(nodes) or (),
+        queues=_csv(queues),
+        **kw,
+    )
+
+
+@app.command("labkit-supervise")
+def labkit_supervise(
+    root: Path = typer.Option(None, help=ROOT_HELP),
+    name: str = typer.Option(..., help=LK_NAME_HELP),
+    repo: Path = typer.Option(..., help="Checkout the batches are submitted from (lab pins it)."),
+    code_sha: str = typer.Option(..., "--code-sha", help="Pushed commit the pools run."),
+    project: str = typer.Option(None, help="LabKit project (default: the repo name, slugged)."),
+    policy_template: Path = typer.Option(..., "--policy-template", help="GPU policy template JSON."),
+    nodes: str = typer.Option(..., help="Comma list of LabKit nodes pools may use."),
+    queues: str = typer.Option(None, help="Comma list of queues (required on a shared root)."),
+    workers_per_gpu: int = typer.Option(1, "--workers-per-gpu", help="= the policy's cap_per_gpu."),
+    cpus: int = typer.Option(4, help="CPU threads LabKit reserves per pool."),
+    max_gpus: int = typer.Option(8, "--max-gpus", help="This campaign's GPU share."),
+    max_pending_pools: int = typer.Option(4, "--max-pending-pools"),
+    priority: int = typer.Option(0, help="LabKit priority of the batches."),
+    idle_exit_s: int = typer.Option(600, "--idle-exit-s"),
+    max_life_s: int = typer.Option(86400, "--max-life-s", help="0 = pools never stop claiming."),
+    share_mem_gb: float = typer.Option(
+        0.0, "--share-mem-gb", help=">0: pools may share a GPU with other users (needs this much free)."
+    ),
+    lock_prefix: str = typer.Option(labkit_layer.DEFAULT_LOCK_PREFIX, "--lock-prefix"),
+    smoke: bool = typer.Option(False, "--smoke", help="Batches are LabKit smoke run-sets."),
+    done_marker: Path = typer.Option(None, "--done-marker", help="Exit once this file exists."),
+    interval_s: float = typer.Option(60.0, "--interval-s"),
+    lab_bin: str = typer.Option("lab", "--lab-bin"),
+) -> None:
+    """Keep this campaign's LabKit pools submitted while work is pending (tmux)."""
+    load_dotenv()
+    configure_loguru()
+    cfg = _labkit_cfg(
+        root, name, repo, code_sha, project, policy_template, nodes, queues,
+        workers_per_gpu=workers_per_gpu, cpus=cpus, max_gpus=max_gpus,
+        max_pending_pools=max_pending_pools, priority=priority, idle_exit_s=idle_exit_s,
+        max_life_s=max_life_s, share_mem_gb=share_mem_gb, lock_prefix=lock_prefix,
+        smoke=smoke, done_marker=done_marker, interval_s=interval_s, lab_bin=lab_bin,
+    )
+    if not cfg.policy_template.exists():
+        raise typer.BadParameter(f"policy template {cfg.policy_template} does not exist")
+    labkit_layer.supervise(cfg)
+
+
+def _labkit_state_cfg(root: Path | None, name: str, lab_bin: str) -> labkit_layer.LabkitConfig:
+    """The campaign's config as its supervisor last recorded it (for pause/status)."""
+    root = _root(root)
+    state = slurm_layer.read_json(labkit_layer.state_dir(root, name) / "supervisor.json") or {}
+    c = state.get("config")
+    if not c:
+        raise typer.BadParameter(f"no supervisor state for {name!r} under {root}")
+    return labkit_layer.LabkitConfig(
+        root=root, name=name, repo=Path(c["repo"]), code_sha=c["code_sha"],
+        project=c["project"], policy_template=Path(c["policy_template"]),
+        nodes=tuple(c["nodes"]), lab_bin=lab_bin,
+    )
+
+
+@app.command("labkit-pause")
+def labkit_pause(
+    root: Path = typer.Option(None, help=ROOT_HELP),
+    name: str = typer.Option(..., help=LK_NAME_HELP),
+    now: bool = typer.Option(
+        False, "--now", help="Also cancel running pools; their cells are requeued without an attempt charge."
+    ),
+    lab_bin: str = typer.Option("lab", "--lab-bin"),
+) -> None:
+    """Pause a campaign: no new pools, pending pool jobs cancelled, live pools drain (or stop now)."""
+    configure_loguru()
+    cfg = _labkit_state_cfg(root, name, lab_bin)
+    out = labkit_layer.pause(cfg, now)
+    logger.info("Paused {}: cancelled {} draining {}", name, out["cancelled"] or "-", out["draining"] or "-")
+
+
+@app.command("labkit-resume")
+def labkit_resume(
+    root: Path = typer.Option(None, help=ROOT_HELP),
+    name: str = typer.Option(..., help=LK_NAME_HELP),
+) -> None:
+    """Resume a paused campaign: clear PAUSED (stop files are never touched)."""
+    configure_loguru()
+    root = _root(root)
+    labkit_layer.paused_path(root, name).unlink(missing_ok=True)
+    logger.info("Resumed {}; the supervisor submits pools on its next pass", name)
+
+
+@app.command("labkit-status")
+def labkit_status(
+    root: Path = typer.Option(None, help=ROOT_HELP),
+    name: str = typer.Option(..., help=LK_NAME_HELP),
+) -> None:
+    """Read-only: supervisor heartbeat, batches, live pools and queue counts."""
+    configure_loguru()
+    root = _root(root)
+    sup = slurm_layer.read_json(labkit_layer.state_dir(root, name) / "supervisor.json") or {}
+    paused = labkit_layer.paused_path(root, name).exists()
+    typer.echo(
+        f"{name}: supervisor updated {sup.get('updated_utc', 'never')} host={sup.get('host')} "
+        f"paused={paused} held_back={sup.get('held_back') or '-'} "
+        f"running_pools={sup.get('running_pools')} pending_pools={sup.get('pending_pools')}"
+    )
+    for b in sup.get("batches") or []:
+        typer.echo(f"  batch {b['run_set_id']} kind={b['kind']} host={b.get('host') or '-'}")
+    for node, rec in labkit_layer.pool_records(root, name).items():
+        if rec.get("ended_utc") or rec.get("released_utc"):
+            continue
+        typer.echo(f"  pool {node} host={rec.get('host')} gpus={rec.get('gpus')}")
     for q in store.list_queues(root):
         st = store.queue_status(root, q)
         typer.echo(

@@ -106,6 +106,11 @@ class GpuPolicy:
         reservation_warmup_s: How long a granted slot's memory is counted from the ledger
             rather than from ``nvidia-smi`` — cover the job's model-load ramp.
         env: Extra environment for every job dispatched by this node.
+        headroom_mib: Memory every admission leaves unused on top of the job's
+            ``mem_mib`` (e.g. a lab's reserve for other users on a shared GPU).
+        home_aliases: Absolute paths that name this node's home on other nodes; a
+            cell's command, cwd and env are rewritten to this node's home
+            (``jobqueue/paths.py``).
 
     The ``yield_*`` fields configure the opt-in GPU-yielding framework (see
     ``jobqueue/yielding.py``). They are all defaulted so old policy files keep working and
@@ -117,6 +122,8 @@ class GpuPolicy:
     free_mem_mib: int
     reservation_warmup_s: int = DEFAULT_RESERVATION_WARMUP_S
     env: dict[str, str] = field(default_factory=dict)
+    headroom_mib: int = 0
+    home_aliases: list[str] = field(default_factory=list)
     yield_to_foreign: bool = False
     yield_poll_s: float = 30.0
     yield_confirm_polls: int = 2
@@ -141,6 +148,8 @@ class GpuPolicy:
                 d.get("reservation_warmup_s", DEFAULT_RESERVATION_WARMUP_S)
             ),
             env={str(k): str(v) for k, v in (d.get("env") or {}).items()},
+            headroom_mib=int(d.get("headroom_mib", 0)),
+            home_aliases=[str(a) for a in d.get("home_aliases") or []],
             yield_to_foreign=bool(d.get("yield_to_foreign", False)),
             yield_poll_s=float(d.get("yield_poll_s", 30.0)),
             yield_confirm_polls=int(d.get("yield_confirm_polls", 2)),
@@ -416,6 +425,7 @@ class GpuManager:
         if not gpus:
             return None
         need = max(1, min(slots, policy.cap_per_gpu))
+        free_needed = mem_mib + policy.headroom_mib
         acq_fd = os.open(
             f"{self.lock_prefix}_acquire.lock", os.O_CREAT | os.O_RDWR, 0o644
         )
@@ -437,7 +447,7 @@ class GpuManager:
             for g in order:
                 if g in yielded:
                     continue
-                if snapshot.get(g, 0) - reserved[g] < mem_mib:
+                if snapshot.get(g, 0) - reserved[g] < free_needed:
                     continue
                 held: list[tuple[int, int]] = []  # (slot index, fd)
                 for s in range(policy.cap_per_gpu):
@@ -459,7 +469,7 @@ class GpuManager:
                         for _, fd in held:
                             _close_lock(fd)
                         continue
-                if self._mem_ok(g, mem_mib, reserved[g]):
+                if self._mem_ok(g, free_needed, reserved[g]):
                     # Late yield re-check: the memory gate SLEEPS (~mem_interval_s) while we
                     # hold the slot, and the watchdog can yield this card during that sleep.
                     # Re-read the marker fresh here (not the pre-loop snapshot) and, if the GPU

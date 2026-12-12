@@ -17,9 +17,10 @@ the process never exits.
 Master-log verbs (``[<iso-utc>] VERB ...``): CLAIM, START, END rc=<rc>, STEAL, WAIT,
 RESPAWN, SCANERR <name> (a queue whose steal/claim scan raised; skipped for that pass),
 TRIPPED <name>, QUEUE COMPLETE <name>, and a final ALL QUEUES COMPLETE (EXIT stopped when
-a stop file ended it). Slurm mode
-(``run_pool(slurm=...)``, see ``jobqueue/slurm.py``) adds CLOSE <reason>, SIGNAL <name>,
-PREEMPT <queue> <key> gpu=N, REQUEUE <queue> <key> and a final EXIT <reason>. The
+a stop file ended it). Elastic mode (a pool inside a scheduler job:
+``run_pool(elastic=...)``, see ``jobqueue/slurm.py`` and ``jobqueue/labkit.py``) adds
+CLOSE <reason>, SIGNAL <name>, PREEMPT <queue> <key> gpu=N, REQUEUE <queue> <key>,
+SWEEP <queue> <key> (a dead same-host pool's claim released) and a final EXIT <reason>. The
 opt-in GPU-yielding framework (``jobqueue/yielding.py``) adds YIELD gpu=N foreign=K,
 KILL <queue> <key> gpu=N, DRAIN <queue> <key> gpu=N pct=P (finishing) (a near-done
 job spared under drain_if_near_done), and RECLAIM gpu=N.
@@ -35,19 +36,21 @@ is NOT a failure and never counts toward the streak.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import signal
 import subprocess
 import threading
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from loguru import logger
 
 from subliminal_learning.jobqueue import store, yielding
 from subliminal_learning.jobqueue.gpu import GpuManager, load_policy
+from subliminal_learning.jobqueue.paths import localize, localize_env
 from subliminal_learning.jobqueue.store import (
     QueueMeta,
     REPO_ROOT,
@@ -165,6 +168,11 @@ class _Pool:
         slurm: bool = False,
         pinned_only: bool = False,
         pause_file: Path | None = None,
+        cell_env_drop: tuple[str, ...] = (),
+        venv: Path | None = None,
+        venv_lock_sha256: str | None = None,
+        steal_host: str | None = None,
+        home_aliases: tuple[str, ...] = (),
     ) -> None:
         self.root = Path(root)
         self.hostname = hostname
@@ -186,9 +194,17 @@ class _Pool:
         self._running: dict[int, dict[str, _RunHandle]] = {}
         self._fail_streak: dict[str, int] = {}
         self._tripped_pending: dict[str, int] = {}
+        # Elastic mode (Slurm or LabKit): a cell that dies with the pool's SIGTERM is
+        # preempted, not failed. The attribute keeps its historical name.
         self.slurm = slurm
         self.pinned_only = pinned_only
         self.pause_file = pause_file
+        self.cell_env_drop = tuple(cell_env_drop)
+        self.venv = venv
+        self.venv_lock_sha256 = venv_lock_sha256
+        self.steal_host = steal_host
+        self.home_aliases = tuple(home_aliases)
+        self.home = str(Path.home())
         self.cells_started = 0
         self._closed = threading.Event()
         self.close_reason = ""
@@ -463,23 +479,39 @@ class _Pool:
         )
         store.mkdir_open(log_path.parent)
         start = now_iso()
-        env = os.environ.copy()
+        env = _drop_env(os.environ, self.cell_env_drop)
         env.update(self.gpu.env())
         for d in (meta.defaults, self._node_defaults(meta)):
             env.update({str(k): str(v) for k, v in (d.get("env") or {}).items()})
         env.update(job.env or {})
         env["CUDA_VISIBLE_DEVICES"] = str(slot.gpu)
         cwd = self._effective_cwd(meta, job)
+        cmd = job.cmd
+        if self.home_aliases:
+            cwd = localize(cwd, self.home_aliases, self.home)
+            cmd = localize(cmd, self.home_aliases, self.home)
+            env = localize_env(env, self.home_aliases, self.home)
+        venv_error = self._venv_env(env, cwd)
         with open(log_path, "w") as f:
             f.write(
                 f"=== node={self.hostname} pid={pid} gpu={slot.gpu} "
                 f"queue={name} job={job.key} start={start} ===\n"
             )
             f.flush()
+            if venv_error:
+                f.write(f"ERROR {venv_error}\n")
+                f.flush()
+                store.record_result(
+                    self.root, name, job, rc=2, node=self.hostname, gpu=slot.gpu,
+                    start_utc=start, end_utc=now_iso(), log=str(log_path),
+                    attempt=attempt,
+                )
+                store.remove_claim(self.root, name, job.jobkey)
+                return 2
             # start_new_session=True: bash -c and its children get their own process group
             # so the yield watchdog can kill the whole tree in one killpg.
             proc = subprocess.Popen(
-                ["bash", "-c", job.cmd],
+                ["bash", "-c", cmd],
                 stdout=f,
                 stderr=subprocess.STDOUT,
                 env=env,
@@ -531,6 +563,31 @@ class _Pool:
         )
         store.remove_claim(self.root, name, job.jobkey)
         return rc
+
+    def _venv_env(self, env: dict[str, str], cwd: str) -> str:
+        """Point ``uv run`` in the cell at the pool's environment; return an error or "".
+
+        Elastic pools started by a scheduler run from that scheduler's environment
+        (LabKit builds one per ``uv.lock``). A cell may use it only when its own code
+        pin has the same ``uv.lock``; otherwise the cell would silently run other
+        package versions, so it fails instead.
+        """
+        if self.venv is None:
+            return ""
+        lock = Path(cwd) / "uv.lock"
+        try:
+            digest = hashlib.sha256(lock.read_bytes()).hexdigest()
+        except OSError:
+            return f"cell cwd {cwd} has no readable uv.lock; cannot verify its environment"
+        if self.venv_lock_sha256 and digest != self.venv_lock_sha256:
+            return (
+                f"uv.lock of the cell's pin ({cwd}, sha256 {digest[:12]}) differs from "
+                f"the pool's environment ({self.venv_lock_sha256[:12]}); start pools "
+                "from a commit with the same uv.lock"
+            )
+        env["UV_PROJECT_ENVIRONMENT"] = str(self.venv)
+        env["UV_NO_SYNC"] = "1"
+        return ""
 
     def yield_kill_gpu(self, gpu: int, spec: "yielding.DrainSpec | None" = None) -> None:
         """Yield ``gpu`` (called by the watchdog); kill our jobs there, or spare near-done ones.
@@ -628,6 +685,9 @@ class _Pool:
                 with self._scan_guard(name):
                     for jk in store.steal_stale(self.root, name, self.hostname):
                         self.master.log("STEAL", f"{name} {jk}")
+                    if self.steal_host is not None:
+                        for jk in store.steal_stale_host(self.root, name, self.steal_host):
+                            self.master.log("SWEEP", f"{name} {jk}")
             claim = None
             for name, meta in ready:
                 job = None
@@ -682,20 +742,59 @@ class _Pool:
 
 
 @dataclass(frozen=True)
-class SlurmRun:
-    """Limits of a pool running inside one Slurm job (``jobq work --slurm``).
+class ElasticRun:
+    """Limits of a pool running inside one scheduler job (Slurm or LabKit).
 
     Attributes:
-        claim_until: Epoch after which the pool claims nothing new.
+        claim_until: Epoch after which the pool claims nothing new (``math.inf``:
+            no limit).
         idle_exit_s: Close after this long without a job.
         pinned_only: Claim only from queues pinned to this pool's hostname (carrier).
         pause_file: Close (drain) once this file exists (the campaign's ``PAUSED``).
+        cell_env_drop: Environment names removed before a cell starts; a name
+            ending in ``*`` is a prefix (``LAB_*``).
+        venv: The pool's Python environment, used by cells whose pin has the same
+            ``uv.lock`` (``UV_PROJECT_ENVIRONMENT``); None leaves cells alone.
+        venv_lock_sha256: sha256 of the ``uv.lock`` that built ``venv``.
+        steal_host: Release dead claims of other pool identities on this host
+            (``store.steal_stale_host``); None disables.
+        watch_parent: Preempt the cells if this process's parent (the scheduler's
+            runner) goes away.
     """
 
     claim_until: float
     idle_exit_s: float
     pinned_only: bool = False
     pause_file: Path | None = None
+    cell_env_drop: tuple[str, ...] = field(default_factory=tuple)
+    venv: Path | None = None
+    venv_lock_sha256: str | None = None
+    steal_host: str | None = None
+    watch_parent: bool = False
+
+
+# Historical name: Slurm pools were the first elastic pools.
+SlurmRun = ElasticRun
+
+
+def _drop_env(env, names: tuple[str, ...]) -> dict[str, str]:
+    """A copy of ``env`` without ``names`` (``X*`` drops every name starting with X)."""
+    exact = {n for n in names if not n.endswith("*")}
+    prefixes = tuple(n[:-1] for n in names if n.endswith("*"))
+    return {
+        k: v for k, v in env.items()
+        if k not in exact and not (prefixes and k.startswith(prefixes))
+    }
+
+
+def _watch_parent(pool: "_Pool", master: "MasterLog", stop: threading.Event) -> None:
+    """Preempt the pool's cells once the parent process changes (the runner died)."""
+    parent = os.getppid()
+    while not stop.wait(2.0):
+        if os.getppid() != parent:
+            master.log("SIGNAL", f"parent {parent} gone")
+            pool.preempt_all()
+            return
 
 
 @dataclass(frozen=True)
@@ -722,7 +821,8 @@ def run_pool(
     gpu_wait_s: float = 5.0,
     lock_prefix: str | None = None,
     fail_streak_limit: int = DEFAULT_FAIL_STREAK_LIMIT,
-    slurm: SlurmRun | None = None,
+    slurm: ElasticRun | None = None,
+    elastic: ElasticRun | None = None,
 ) -> PoolOutcome:
     """Run the foreground worker pool until every ready queue is complete (or stopped).
 
@@ -731,9 +831,11 @@ def run_pool(
             ``SL_JOBQ_LOCK_PREFIX``, else ``/tmp/subliminal_jobq_<user>``).
         fail_streak_limit: Consecutive failures that trip a queue; the pool then
             skips it until a requeue grows its pending count.
-        slurm: Slurm-mode limits; the pool then also closes at ``claim_until`` or
-            when idle or paused, and SIGTERM/SIGINT preempt its cells (claims back to
-            pending, attempts not charged). None keeps the classic behaviour.
+        slurm: Elastic-mode limits (historical name, kept for callers).
+        elastic: Elastic-mode limits (a pool inside a Slurm or LabKit job); the pool
+            then also closes at ``claim_until`` or when idle or paused, and
+            SIGTERM/SIGINT preempt its cells (claims back to pending, attempts not
+            charged). None keeps the classic behaviour.
 
     Returns:
         How the pool ended.
@@ -753,11 +855,16 @@ def run_pool(
     # writable, independent of how the worker was launched. See fix_perms_worldrw.sh
     # for the one-time backfill of files created before this landed.
     os.umask(0)
+    slurm = elastic if elastic is not None else slurm
     root = Path(root)
     hostname = hostname or store.this_host()
     if gpu is None:
         load_policy(root, hostname)
         gpu = GpuManager(root, hostname, lock_prefix=lock_prefix)
+    try:
+        home_aliases = tuple(load_policy(root, hostname).home_aliases)
+    except FileNotFoundError:
+        home_aliases = ()
     _acquire_pid_file(root, hostname)
     master = MasterLog(root / "logs" / f"{utc_stamp()}_worker.{hostname}.log")
     pool = _Pool(
@@ -772,6 +879,11 @@ def run_pool(
         slurm=slurm is not None,
         pinned_only=slurm is not None and slurm.pinned_only,
         pause_file=slurm.pause_file if slurm is not None else None,
+        cell_env_drop=slurm.cell_env_drop if slurm is not None else (),
+        venv=slurm.venv if slurm is not None else None,
+        venv_lock_sha256=slurm.venv_lock_sha256 if slurm is not None else None,
+        steal_host=slurm.steal_host if slurm is not None else None,
+        home_aliases=home_aliases,
     )
     if slurm is not None:
 
@@ -781,6 +893,12 @@ def run_pool(
 
         signal.signal(signal.SIGTERM, _on_signal)
         signal.signal(signal.SIGINT, _on_signal)
+    parent_stop = threading.Event()
+    if slurm is not None and slurm.watch_parent:
+        threading.Thread(
+            target=_watch_parent, args=(pool, master, parent_stop),
+            name="jobq-parent-watch", daemon=True,
+        ).start()
     # Opt-in GPU yielding: ALWAYS start the watchdog when this node has a policy file, and
     # let poll_once no-op while yield_to_foreign is false. This makes the switch hot-ENABLE:
     # flip the flag in the policy JSON on a running pool and yielding begins within one
@@ -842,6 +960,7 @@ def run_pool(
                 f"worker {i} had exited while queues were still incomplete "
                 f"({len(threads)}/{n_workers} threads live)",
             )
+    parent_stop.set()
     stop_event.set()  # let the daemon watchdog exit promptly (it also dies at process end)
     if watch_thread is not None:
         watch_thread.join(timeout=5.0)

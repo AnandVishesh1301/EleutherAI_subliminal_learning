@@ -13,11 +13,13 @@ State lives under ``<root>/slurm/<campaign>/``: ``supervisor.json``, ``pools/<no
 A carrier claims only from its pinned queues; a pinned node with a stop file gets no
 carrier; a pool job Slurm holds after repeated launch failures is cancelled and replaced; after ``CRASH_STREAK`` pool jobs in a row ended without running their pool, the
 supervisor submits nothing for ``CRASH_BACKOFF_S``.
+
+The backend-neutral parts (allocation policy, state files, demand, claim release) live in
+``jobqueue/elastic.py`` and are re-exported here under their historical names.
 """
 
 from __future__ import annotations
 
-import json
 import math
 import os
 import re
@@ -25,17 +27,23 @@ import shlex
 import socket
 import subprocess
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
 from pathlib import Path
 
 from loguru import logger
 
-from subliminal_learning.jobqueue import store
-from subliminal_learning.jobqueue.gpu import policy_path
+from subliminal_learning.jobqueue import elastic, store
+from subliminal_learning.jobqueue.elastic import (  # noqa: F401 — re-exported API
+    allocated_gpus,
+    read_json,
+    release_node_claims,
+    write_allocation_policy,
+)
 from subliminal_learning.jobqueue.worker import SlurmRun
 from subliminal_learning.utils.io import atomic_write_json
+
+BACKEND = "slurm"
 
 LIVE_STATES = frozenset(
     {"RUNNING", "COMPLETING", "CONFIGURING", "SUSPENDED", "STAGE_OUT", "SIGNALING", "RESIZING"}
@@ -73,30 +81,6 @@ def parse_identity(node: str) -> tuple[str, int] | None:
     return (m.group(1), int(m.group(2))) if m else None
 
 
-def allocated_gpus(env: Mapping[str, str]) -> list[int]:
-    """Physical (nvidia-smi) indices of the job's cards from ``lab --gpu-ids indices``."""
-    cvd = env.get("CUDA_VISIBLE_DEVICES", "")
-    parts = [p.strip() for p in cvd.split(",") if p.strip()]
-    if env.get("CUDA_DEVICE_ORDER") != "PCI_BUS_ID" or not parts or not all(
-        p.isdecimal() for p in parts
-    ):
-        raise RuntimeError(
-            f"--slurm needs GPU indices (submit with `lab ... --gpu-ids indices`); got "
-            f"CUDA_VISIBLE_DEVICES={cvd!r} CUDA_DEVICE_ORDER={env.get('CUDA_DEVICE_ORDER')!r}"
-        )
-    return [int(p) for p in parts]
-
-
-def write_allocation_policy(root: Path, node: str, template: Path, gpus: list[int]) -> Path:
-    """Write ``gpu_policy.<node>.json`` = template with this allocation's ``gpus``."""
-    body = json.loads(Path(template).read_text())
-    body["gpus"] = list(gpus)
-    body["yield_to_foreign"] = False
-    path = policy_path(root, node)
-    atomic_write_json(path, body)
-    return path
-
-
 def job_end_epoch(env: Mapping[str, str], start: float, walltime_s: float) -> float:
     """Wall-clock end of this job: ``$SLURM_JOB_END_TIME`` if set, else start + limit."""
     end = env.get("SLURM_JOB_END_TIME", "")
@@ -118,65 +102,28 @@ def parse_duration_s(text: str) -> int:
 
 
 def state_dir(root: Path, name: str) -> Path:
-    return Path(root) / "slurm" / name
+    return elastic.state_dir(root, BACKEND, name)
 
 
 def pool_record_path(root: Path, name: str, node: str) -> Path:
-    return state_dir(root, name) / "pools" / f"{node}.json"
+    return elastic.pool_record_path(root, BACKEND, name, node)
 
 
 def paused_path(root: Path, name: str) -> Path:
-    return state_dir(root, name) / "PAUSED"
+    return elastic.paused_path(root, BACKEND, name)
 
 
 def write_pool_record(root: Path, name: str, node: str, **fields) -> Path:
     """Create or update this pool's record (fields merge into the existing JSON)."""
-    path = pool_record_path(root, name, node)
-    body = read_json(path) or {}
-    body.update(fields)
-    store.mkdir_open(path.parent)
-    atomic_write_json(path, body)
-    return path
-
-
-def read_json(path: Path) -> dict | None:
-    try:
-        return json.loads(Path(path).read_text())
-    except (OSError, json.JSONDecodeError):
-        return None
+    return elastic.write_pool_record(root, BACKEND, name, node, **fields)
 
 
 def pool_records(root: Path, name: str) -> dict[str, dict]:
     """Every pool record of this campaign, keyed by node identity."""
-    pdir = state_dir(root, name) / "pools"
-    if not pdir.exists():
-        return {}
-    out = {}
-    for p in sorted(pdir.glob("*.json")):
-        body = read_json(p)
-        if body is not None:
-            out[p.stem] = body
-    return out
+    return elastic.pool_records(root, BACKEND, name)
 
 
 # --------------------------- claims ---------------------------
-
-
-def release_node_claims(
-    root: Path, node: str, queues: Iterable[str] | None = None
-) -> list[tuple[str, str]]:
-    """Return ``node``'s open claims to pending without charging an attempt.
-
-    Only for a node whose every process is known dead (a finished Slurm job, or an
-    explicit identity at its single carrier's start).
-    """
-    released = []
-    for q in queues if queues is not None else store.list_queues(root):
-        for jk, owner in store.claim_owners(root, q):
-            if owner.get("node") == node:
-                store.remove_claim(root, q, jk)
-                released.append((q, jk))
-    return released
 
 
 def dead_identities(
@@ -205,8 +152,7 @@ def dead_identities(
     return dead
 
 
-def _iso(epoch: float) -> str:
-    return datetime.fromtimestamp(epoch, timezone.utc).isoformat()
+_iso = elastic.iso
 
 
 def prepare_pool(
@@ -379,17 +325,10 @@ class SupervisorConfig:
 
 
 def visible_queues(cfg: SupervisorConfig) -> list[str]:
-    names = store.list_queues(cfg.root)
-    return [n for n in names if cfg.queues is None or n in cfg.queues]
+    return elastic.visible_queues(cfg.root, cfg.queues)
 
 
-def _deps_satisfied(root: Path, meta: store.QueueMeta) -> bool:
-    for dep in meta.depends_on:
-        if not (store.queue_exists(root, dep) and store.queue_complete(root, dep)):
-            return False
-        if meta.strict_deps and store.queue_status(root, dep)["failed"]:
-            return False
-    return True
+_deps_satisfied = elastic.deps_satisfied
 
 
 def demand(cfg: SupervisorConfig) -> tuple[int, dict[str, int]]:
@@ -397,26 +336,12 @@ def demand(cfg: SupervisorConfig) -> tuple[int, dict[str, int]]:
 
     A pinned node whose stop file exists is left out (its carrier would exit at once).
     """
-    unpinned = 0
-    pinned: dict[str, int] = {}
-    for q in visible_queues(cfg):
-        meta = store.read_meta(cfg.root, q)
-        if meta.node is not None and store.stop_path(cfg.root, meta.node).exists():
-            continue
-        st = store.queue_status(cfg.root, q)
-        if meta.node is not None:
-            if st["pending"] or st["running"]:
-                pinned[meta.node] = pinned.get(meta.node, 0) + st["pending"] + st["running"]
-            continue
-        if st["pending"] and _deps_satisfied(cfg.root, meta):
-            unpinned += st["pending"]
-    return unpinned, pinned
+    return elastic.demand(cfg.root, cfg.queues)
 
 
 def stopped_pinned_nodes(cfg: SupervisorConfig) -> list[str]:
     """Pinned nodes of the visible queues whose stop file exists (no carrier for them)."""
-    nodes = {store.read_meta(cfg.root, q).node for q in visible_queues(cfg)}
-    return sorted(n for n in nodes if n is not None and store.stop_path(cfg.root, n).exists())
+    return elastic.stopped_pinned_nodes(cfg.root, cfg.queues)
 
 
 def lab_log_path(root: Path, name: str, job_name: str, job_id: str) -> Path:
