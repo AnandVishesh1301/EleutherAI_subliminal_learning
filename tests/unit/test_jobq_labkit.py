@@ -154,9 +154,10 @@ def test_dead_identities():
         "ended": {"lab_run_set_id": "b0", "ended_utc": "x"},
         "unseen": {"lab_run_set_id": "b1", "lab_jobkey": "pool.slot-9", "lab_attempt": 1},
     }
+    # LabKit's row "attempt" counts finished attempts: attempt 1 runs while it shows 0.
     rows = {"b1": [
-        {"job": "pool.slot-0", "state": "running", "attempt": 1},
-        {"job": "pool.slot-1", "state": "running", "attempt": 2},
+        {"job": "pool.slot-0", "state": "running", "attempt": 0},
+        {"job": "pool.slot-1", "state": "running", "attempt": 1},
     ]}
     assert sorted(labkit.dead_identities(records, rows, {"b1"})) == ["gone", "retried"]
 

@@ -439,7 +439,8 @@ def dead_identities(
     """Pool identities whose LabKit job is no longer alive (pure).
 
     Dead = the record has not ended and its batch is no longer active, or LabKit's row
-    for its job is not live, or LabKit already runs a later attempt of that job.
+    for its job is not live, or that attempt already ended (LabKit's ``attempt`` counts
+    finished attempts, so attempt N is over once the row shows ``attempt >= N``).
 
     Args:
         records: Pool records by identity.
@@ -458,7 +459,8 @@ def dead_identities(
         row = next((r for r in rows.get(rs, ()) if r.get("job") == rec.get("lab_jobkey")), None)
         if row is None:
             continue  # LabKit has not shown the job yet: unknown, never dead
-        if row.get("state") not in LIVE_STATES or int(row.get("attempt") or 0) > int(rec.get("lab_attempt") or 0):
+        finished = int(row.get("attempt") or 0)
+        if row.get("state") not in LIVE_STATES or finished >= int(rec.get("lab_attempt") or 1):
             dead.append(node)
     return dead
 
