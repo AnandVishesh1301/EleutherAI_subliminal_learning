@@ -5,6 +5,8 @@ decide what is expected on each node: a node the campaign lent away or paused is
 reported, never alerted on for a missing pool, and a campaign pool or cell found on
 a node another campaign holds is an alert. Slurm cards (``executor="slurm"``) have no
 leases or nodes: ``evaluate_slurm`` judges the supervisor, pool records and squeue.
+LabKit cards (``executor="labkit"``) likewise: ``evaluate_labkit`` judges the supervisor,
+pool records and LabKit's job states.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from subliminal_learning.fleet.ledger import (
     Ledger,
 )
 from subliminal_learning.fleet.nodes import resolve_node
+from subliminal_learning.jobqueue import labkit as labkit_layer
 from subliminal_learning.jobqueue.slurm import (
     LIVE_STATES,
     PIN_SUFFIX,
@@ -486,6 +489,146 @@ def evaluate_slurm(
         memory.done_reported or snap.done,
         True,
         frozenset(v.root for v in slurm.roots if v.paused),
+        dead,
+    )
+    return lines, memory
+
+
+@dataclass(frozen=True)
+class LabkitSnapshot:
+    """View of a labkit campaign from the supervisor's host.
+
+    Attributes:
+        rows: ``lab ps`` rows of each active batch (None = LabKit unavailable).
+        batches: Active batch run-set id -> kind (``pool`` / ``sweep``).
+        roots: One view per queue root (``<root>/labkit/<campaign>`` state files).
+        pools_window: tmux window ``<tmux_session>:pools`` exists.
+        oom15: Job logs with ``OutOfMemoryError`` written in the last 15 min.
+    """
+
+    rows: Mapping[str, list[Mapping[str, Any]]] | None
+    batches: Mapping[str, str] = field(default_factory=dict)
+    roots: tuple[SlurmRootView, ...] = ()
+    pools_window: bool = False
+    oom15: int = 0
+
+
+def labkit_dead_claim_holders(
+    lk: LabkitSnapshot,
+    claims_by_node: Mapping[str, int],
+    seen: Mapping[str, float],
+    now_s: float,
+) -> dict[str, float]:
+    """Dead ``lk-*`` pool identities that still hold open claims.
+
+    Returns:
+        Identity -> epoch it is known dead since (first pass that saw it dead).
+    """
+    out: dict[str, float] = {}
+    for view in lk.roots:
+        dead = labkit_layer.dead_identities(view.records, lk.rows or {}, lk.batches)
+        for node in dead:
+            if claims_by_node.get(node, 0) > 0:
+                out[node] = min(t for t in (seen.get(node), now_s) if t is not None)
+    return out
+
+
+def _labkit_lines(
+    camp: Campaign,
+    lk: LabkitSnapshot,
+    snap: QueueSnapshot,
+    memory: WatchMemory,
+    now_s: float,
+) -> tuple[list[str], dict[str, float]]:
+    """LabKit, supervisor, PAUSED, OOM and dead-claim lines plus ``dead_since``."""
+    name = camp.name
+    live = camp.status == CAMPAIGN_RUNNING and not snap.done
+    lines: list[str] = []
+    if lk.rows is None:
+        lines.append("LABKIT jobs unknown")
+        lines.append("ALERT labkit: lab ps failed; pool state unknown")
+    else:
+        pool_rows = [
+            r for rs, kind in lk.batches.items() if kind == labkit_layer.POOL_STAGE
+            for r in lk.rows.get(rs, ())
+        ]
+        lines.append(
+            f"LABKIT pools running={sum(r.get('state') == 'running' for r in pool_rows)} "
+            f"pending={sum(r.get('state') == 'pending' for r in pool_rows)} "
+            f"batches={len(lk.batches)}"
+        )
+    for view in lk.roots:
+        sdir = f"{view.root}/labkit/{name}"
+        age = view.supervisor_age_s
+        lines.append(
+            f"LABKIT {sdir} records={len(view.records)} paused={int(view.paused)} "
+            f"supervisor_age={'-' if age is None else f'{age:.0f}s'} "
+            f"held_back={view.held_back or '-'}"
+        )
+        if view.paused and view.root not in memory.paused_roots:
+            lines.append(f"INFO LABKIT PAUSED {sdir}: no new pools, live pools drain")
+        elif not view.paused and view.root in memory.paused_roots:
+            lines.append(f"INFO LABKIT resumed {sdir}: PAUSED cleared")
+        if not live:
+            continue
+        if age is None:
+            lines.append(f"ALERT labkit: supervisor heartbeat missing ({sdir})")
+        elif age > SUPERVISOR_STALE_S:
+            lines.append(
+                f"ALERT labkit: supervisor heartbeat stale ({age / 60:.0f} min, {sdir})"
+            )
+    if live and not lk.pools_window:
+        session = camp.card.tmux_session or name
+        lines.append(f"ALERT labkit: tmux window {session}:pools missing (supervisor)")
+    if lk.oom15 == OOM_SCAN_SKIPPED:
+        lines.append("LABKIT oom log scan timed out; a failed cell still alerts")
+    elif lk.oom15:
+        lines.append(
+            f"ALERT labkit: OutOfMemoryError in {lk.oom15} job log(s), last 15 min"
+        )
+    if lk.rows is None:
+        return lines, dict(memory.dead_since)
+    dead = labkit_dead_claim_holders(lk, snap.running_by_host, memory.dead_since, now_s)
+    late = sorted(n for n, t in dead.items() if now_s - t > DEAD_CLAIM_S)
+    if late:
+        ids = ", ".join(late[:5]) + (" ..." if len(late) > 5 else "")
+        lines.append(
+            f"ALERT labkit: {sum(snap.running_by_host[n] for n in late)} open "
+            f"claim(s) of dead pool(s) unreleased > {DEAD_CLAIM_S / 60:.0f} min "
+            f"(sweep backlog; a pool or sweep must run on their host): {ids}"
+        )
+    return lines, dead
+
+
+def evaluate_labkit(
+    camp: Campaign,
+    lk: LabkitSnapshot,
+    driver: NodeProbe | None,
+    snap: QueueSnapshot,
+    memory: WatchMemory,
+    now_s: float,
+) -> tuple[list[str], WatchMemory]:
+    """One watcher pass over a labkit campaign (no leases, all probes local).
+
+    Pool exits (idle, max life, preemption requeue) are normal and never alerted on;
+    a dead pool only matters while its claims stay unreleased.
+
+    Returns:
+        Health lines and the memory for the next pass.
+    """
+    lines, dead = _labkit_lines(camp, lk, snap, memory, now_s)
+    shared, tracebacks = _campaign_lines(
+        camp, driver, snap, memory, camp.card.disk_min_gb
+    )
+    lines.extend(shared)
+    lines.extend(_done_lines(camp.name, snap, memory))
+    memory = WatchMemory(
+        snap.failed_keys,
+        {},
+        tracebacks,
+        memory.done_reported or snap.done,
+        True,
+        frozenset(v.root for v in lk.roots if v.paused),
         dead,
     )
     return lines, memory

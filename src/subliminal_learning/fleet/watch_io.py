@@ -27,6 +27,7 @@ from loguru import logger
 
 from subliminal_learning.fleet.ledger import (
     CAMPAIGN_DONE,
+    EXECUTOR_LABKIT,
     EXECUTOR_SLURM,
     Campaign,
     Card,
@@ -36,17 +37,19 @@ from subliminal_learning.fleet.ledger_io import campaign_queues, read_ledger
 from subliminal_learning.fleet.nodes import resolve_node
 from subliminal_learning.fleet.watch import (
     OOM_SCAN_SKIPPED,
+    LabkitSnapshot,
     NodeProbe,
     QueueSnapshot,
     SlurmRootView,
     SlurmSnapshot,
     WatchMemory,
     evaluate,
+    evaluate_labkit,
     evaluate_slurm,
     progress_line,
     watched_hosts,
 )
-from subliminal_learning.jobqueue import slurm, store
+from subliminal_learning.jobqueue import labkit, slurm, store
 
 PROBE_TIMEOUT_S = 90
 STATE_FILE = ".watch_state.json"
@@ -345,6 +348,25 @@ def slurm_root_view(root: Path, campaign: str, now_s: float) -> SlurmRootView:
     )
 
 
+def labkit_root_view(root: Path, campaign: str, now_s: float) -> SlurmRootView:
+    """State files under ``<root>/labkit/<campaign>`` (pure reads)."""
+    sup = labkit.state_dir(root, campaign) / "supervisor.json"
+    state = slurm.read_json(sup) or {}
+    age = None
+    try:
+        age = now_s - datetime.fromisoformat(state["updated_utc"]).timestamp()
+    except (KeyError, TypeError, ValueError):
+        if sup.exists():
+            age = now_s - sup.stat().st_mtime
+    return SlurmRootView(
+        str(root),
+        labkit.pool_records(root, campaign),
+        age,
+        str(state.get("held_back") or ""),
+        labkit.paused_path(root, campaign).exists(),
+    )
+
+
 def recent_oom_logs(paths: list[Path], now_s: float) -> int:
     """Logs among ``paths`` written in the last 15 min that mention OutOfMemoryError.
 
@@ -398,6 +420,42 @@ def slurm_snapshot(
     return snap, driver
 
 
+def labkit_snapshot(
+    camp: Campaign, local_host: str, now_s: float
+) -> tuple[LabkitSnapshot, NodeProbe]:
+    """Reads for a labkit campaign: state files, ``lab ps`` of active batches, logs, tmux."""
+    card = camp.card
+    logs: list[Path] = []
+    batches: dict[str, str] = {}
+    lab_bin, repo = "lab", None
+    for root_s in card.queue_roots:
+        root = Path(root_s)
+        if root.is_dir():
+            for queue in campaign_queues(card, root):
+                logs.extend(store.queue_logs_dir(root, queue).glob("*.log"))
+        state = slurm.read_json(labkit.state_dir(root, camp.name) / "supervisor.json") or {}
+        cfg = state.get("config") or {}
+        lab_bin, repo = cfg.get("lab_bin") or lab_bin, cfg.get("repo") or repo
+        for b in state.get("batches") or []:
+            batches[str(b["run_set_id"])] = str(b.get("kind"))
+    rows: dict[str, list] | None = {}
+    for rs in batches:
+        got = labkit.lab_ps_rows(rs, lab_bin, Path(repo) if repo else None)
+        if got is None:
+            rows = None
+            break
+        rows[rs] = got
+    driver, window = probe_login(card, card.tmux_session or camp.name, local_host)
+    snap = LabkitSnapshot(
+        rows=rows,
+        batches=batches,
+        roots=tuple(labkit_root_view(Path(r), camp.name, now_s) for r in card.queue_roots),
+        pools_window=window,
+        oom15=recent_oom_logs(logs, now_s),
+    )
+    return snap, driver
+
+
 def _node_pass(
     camp: Campaign, ledger: Ledger, snap: QueueSnapshot, memory: WatchMemory
 ) -> tuple[list[str], WatchMemory]:
@@ -420,6 +478,14 @@ def _slurm_pass(
     return evaluate_slurm(camp, view, driver, snap, memory, now)
 
 
+def _labkit_pass(
+    camp: Campaign, snap: QueueSnapshot, memory: WatchMemory
+) -> tuple[list[str], WatchMemory]:
+    now = time.time()
+    view, driver = labkit_snapshot(camp, socket.gethostname(), now)
+    return evaluate_labkit(camp, view, driver, snap, memory, now)
+
+
 def _load_memory(path: Path) -> WatchMemory:
     if not path.exists():
         return WatchMemory()
@@ -439,7 +505,7 @@ def _save_memory(path: Path, memory: WatchMemory) -> None:
     d = asdict(memory)
     d["failed_keys"] = sorted(memory.failed_keys)
     d["paused_roots"] = sorted(memory.paused_roots)
-    for key in ("paused_roots", "dead_since"):  # slurm only: ssh files stay as before
+    for key in ("paused_roots", "dead_since"):  # slurm/labkit only: ssh files stay as before
         if not d[key]:
             del d[key]
     tmp = path.with_name(path.name + ".tmp")
@@ -469,6 +535,8 @@ def run_pass(
     mem_path = watch_dir / STATE_FILE
     if camp.card.executor == EXECUTOR_SLURM:
         lines, memory = _slurm_pass(camp, snap, _load_memory(mem_path))
+    elif camp.card.executor == EXECUTOR_LABKIT:
+        lines, memory = _labkit_pass(camp, snap, _load_memory(mem_path))
     else:
         lines, memory = _node_pass(camp, ledger, snap, _load_memory(mem_path))
     _save_memory(mem_path, memory)
@@ -485,6 +553,7 @@ def run_pass(
         if line.startswith("ALERT")
         or line.startswith("INFO LEASE")
         or line.startswith("INFO SLURM")
+        or line.startswith("INFO LABKIT")
         or line.startswith("INFO CAMPAIGN")
         or line.startswith("INFO watcher")
         or (line.startswith("INFO progress") and n_pass % progress_every == 0)

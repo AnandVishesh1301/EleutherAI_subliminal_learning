@@ -4,8 +4,9 @@ A node is ``free`` or held by one campaign in one state. ``lenders`` is the stac
 campaigns that yielded the node to its holder; releasing pops it, so the node goes
 back to the most recent lender that is not done. Every transition returns a new
 ledger; nothing here touches disk or nodes (``ledger_io`` / the ``/fleet`` skill do).
-Campaigns with card ``executor="slurm"`` run as Slurm pools (``jobq slurm-supervise``)
-and hold no node leases: the lease transitions refuse them.
+Campaigns with card ``executor="slurm"`` run as Slurm pools (``jobq slurm-supervise``),
+and ``executor="labkit"`` as LabKit pools (``jobq labkit-supervise``); neither holds node
+leases (the scheduler places pools), so the lease transitions refuse them.
 """
 
 from __future__ import annotations
@@ -28,8 +29,10 @@ CAMPAIGN_RUNNING, CAMPAIGN_PAUSED, CAMPAIGN_DONE = "running", "paused", "done"
 CAMPAIGN_STATUSES = (CAMPAIGN_RUNNING, CAMPAIGN_PAUSED, CAMPAIGN_DONE)
 MODE_DRAIN, MODE_NOW = "drain", "now"
 DEADLINES = ("none", "wall", "pause-aware")
-EXECUTOR_SSH, EXECUTOR_SLURM = "ssh", "slurm"
-EXECUTORS = (EXECUTOR_SSH, EXECUTOR_SLURM)
+EXECUTOR_SSH, EXECUTOR_SLURM, EXECUTOR_LABKIT = "ssh", "slurm", "labkit"
+EXECUTORS = (EXECUTOR_SSH, EXECUTOR_SLURM, EXECUTOR_LABKIT)
+# Executors whose pools a scheduler places: no node leases, one pause/resume command.
+ELASTIC_EXECUTORS = (EXECUTOR_SLURM, EXECUTOR_LABKIT)
 LEDGER_VERSION = 1
 
 
@@ -63,9 +66,10 @@ class Card:
         watch_dir: Generic watcher dir (``run_logs/<campaign>_watch``).
         disk_min_gb: Mount -> minimum free GB before the watcher alerts.
         notes: Free text (special tooling, hazards).
-        executor: ``ssh`` (node leases, per-node probes) or ``slurm`` (Slurm pools
+        executor: ``ssh`` (node leases, per-node probes), ``slurm`` (Slurm pools
             under ``<queue_root>/slurm/<campaign>``, no leases; driver,
-            supervisor and watcher run on the login node).
+            supervisor and watcher run on the login node) or ``labkit`` (LabKit
+            pools under ``<queue_root>/labkit/<campaign>``, no leases).
     """
 
     queue_roots: tuple[str, ...]
@@ -215,16 +219,16 @@ def ledger_from_dict(data: Mapping[str, Any]) -> Ledger:
 
 
 def slurm_command(card: Card, name: str, op: str) -> str:
-    """Login-node command that pauses / preempts / resumes a slurm campaign.
+    """Command that pauses / preempts / resumes a slurm or labkit campaign.
 
     The card's ``pause_cmd`` / ``resume_cmd`` when set (``preempt`` = pause_cmd
-    ``--now``), else ``uv run python -m scripts.jobq slurm-pause|slurm-resume``
+    ``--now``), else ``uv run python -m scripts.jobq <executor>-pause|<executor>-resume``
     over every queue root, to run from a checkout.
 
     Args:
-        card: Slurm campaign card.
-        name: Campaign name (``--name`` of ``jobq slurm-supervise``).
-        op: ``pause`` (drain), ``preempt`` (scancel its pools; cells requeue)
+        card: Slurm or LabKit campaign card.
+        name: Campaign name (``--name`` of its ``jobq <executor>-supervise``).
+        op: ``pause`` (drain), ``preempt`` (cancel its pools; cells requeue)
             or ``resume``.
 
     Raises:
@@ -238,7 +242,8 @@ def slurm_command(card: Card, name: str, op: str) -> str:
     now = " --now" if op == "preempt" else ""
     if given:
         return given + now
-    verb = "slurm-resume" if op == "resume" else "slurm-pause"
+    prefix = card.executor if card.executor in ELASTIC_EXECUTORS else EXECUTOR_SLURM
+    verb = f"{prefix}-resume" if op == "resume" else f"{prefix}-pause"
     return " && ".join(
         f"uv run python -m scripts.jobq {verb} --root {r} --name {name}{now}"
         for r in card.queue_roots
@@ -246,16 +251,18 @@ def slurm_command(card: Card, name: str, op: str) -> str:
 
 
 def refuse_slurm(ledger: Ledger, *names: str) -> None:
-    """Raise for any of ``names`` that is a slurm campaign (it holds no nodes).
+    """Raise for any of ``names`` that is a slurm or labkit campaign (no nodes held).
 
     Raises:
         LeaseError: Naming the campaign's pause and resume commands.
     """
     for name in names:
         camp = ledger.campaigns.get(name)
-        if camp is not None and camp.card.executor == EXECUTOR_SLURM:
+        if camp is not None and camp.card.executor in ELASTIC_EXECUTORS:
             raise LeaseError(
-                f"{name} runs on Slurm and holds no nodes; pause with "
+                f"{name} runs on "
+                f"{'Slurm' if camp.card.executor == EXECUTOR_SLURM else 'LabKit'} and holds no "
+                "nodes; pause with "
                 f"`{slurm_command(camp.card, name, 'pause')}`, resume with "
                 f"`{slurm_command(camp.card, name, 'resume')}` "
                 f"(fleet commands {name} --op pause|resume)"
@@ -575,7 +582,7 @@ def render(ledger: Ledger, slurm_detail: Mapping[str, str] | None = None) -> str
 
     Args:
         ledger: The ledger.
-        slurm_detail: Extra text per slurm campaign (live pools, ``PAUSED``).
+        slurm_detail: Extra text per slurm / labkit campaign (live pools, ``PAUSED``).
     """
     lines = [f"{'node':<10} {'state':<10} {'holder':<16} {'detail':<34} since"]
     for node in NODES:
@@ -596,8 +603,8 @@ def render(ledger: Ledger, slurm_detail: Mapping[str, str] | None = None) -> str
     if live:
         lines.append("campaigns:")
         for c in sorted(live, key=lambda c: c.name):
-            if c.card.executor == EXECUTOR_SLURM:
-                where = "executor=slurm" + (slurm_detail or {}).get(c.name, "")
+            if c.card.executor in ELASTIC_EXECUTORS:
+                where = f"executor={c.card.executor}" + (slurm_detail or {}).get(c.name, "")
             else:
                 nodes = ",".join(_short(h) for h in held_by(ledger, c.name))
                 where = f"nodes={nodes or '-'}"
