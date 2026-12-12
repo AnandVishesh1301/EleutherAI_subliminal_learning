@@ -11,6 +11,14 @@ Delegate via the Agent tool: `general-purpose` for broad multi-step work, `Explo
 
 Every handoff brief must contain: goal (one sentence), explicit constraints (if you know it and don't write it down, it doesn't exist), edge cases, and a definition of done. Specify outcomes, not implementation.
 
+## TARS_RECOVERY.md — the December 2026 move to tars
+
+What happened when the A40 servers and Slurm became unreachable (Slurm since 2026-11-16),
+where everything is on tars, what was recovered and what was lost, what was built (LabKit
+packing, jobq pools on LabKit, backups) and what is left. Read it first in a new session.
+Plans: `.claude/plans/01_port_eleuther_ddpm_to_tars.plan.md` and
+`.claude/plans/02_labkit_jobq_and_packing.plan.md`.
+
 ## .claude/ — Claude Code config
 
 Rules (`.claude/rules/*.md`, auto-loaded per [Claude Code's rules mechanism](https://code.claude.com/docs/en/memory#organize-rules-with-claude/rules/)): core ground rules, project guidelines (models/stack/hardware — local-only, not committed), the LabKit fleet rule (`labkit-fleet.md`: the current GPU fleet — nodes, packing, placement, parallel campaigns, standing approvals, monitors + repair), the dormant A40 / Slurm rule (`cluster-fleet.md`), implementation accuracy (ML/mech-interp rigor), Python style (path-scoped to `*.py`). `.claude/skills/` holds the invocable skills referenced below plus `experiment-fidelity` (auto-invoked). `.claude/agents/` holds the `review-*` subagents. `.claude/plans/` and `.claude/reviews/` mirror the historical `.cursor/plans/` and `.cursor/reviews/` — the old Cursor config (`.cursor/`) is archived at repo root, kept for reference, no longer live.
