@@ -70,7 +70,7 @@ SUBMIT_HISTORY = 50
 # Passes an ended batch is retried with `lab archive` before the supervisor gives up.
 ARCHIVE_TRIES = 20
 # Settings ``supervisor.json`` records only when set, so it is unchanged without them.
-STATE_OPTIONAL = frozenset({"use_held", "hold_label", "explicit_gpus"})
+STATE_OPTIONAL = frozenset({"use_held", "hold_label", "explicit_gpus", "borrow"})
 DEFAULT_LOCK_PREFIX = f"/dev/shm/{getpass.getuser()}-jobq"
 # Removed from a cell's environment: LabKit's PYTHONPATH points at the POOL's pin, and
 # the LAB_* variables describe the pool job, not the cell.
@@ -257,6 +257,10 @@ class LabkitConfig:
         hold_label: Only take over holds with this label (needs ``use_held``).
         explicit_gpus: GPU indices on the one node in ``nodes``; each pool is pinned to
             one of them (LabKit's ``explicit_gpus``) and no other GPU is ever used.
+        borrow: Pools run only on LabKit's ``lendable`` GPUs and give them back when
+            another user arrives (LabKit ``borrow: true``); excludes ``share_mem_gb``
+            and ``use_held``, as LabKit does. With ``explicit_gpus`` the listed GPUs
+            must be lendable.
         lock_prefix: Node-local GPU slot lock prefix of the pools.
         smoke: Batches are LabKit smoke run-sets (``_smoke`` ids, ``smoke/`` tree).
         done_marker: The supervisor exits once this file exists.
@@ -283,6 +287,7 @@ class LabkitConfig:
     use_held: bool = False
     hold_label: str = ""
     explicit_gpus: tuple[int, ...] = ()
+    borrow: bool = False
     lock_prefix: str = DEFAULT_LOCK_PREFIX
     smoke: bool = False
     done_marker: Path | None = None
@@ -309,6 +314,8 @@ class LabkitConfig:
                 raise ValueError(
                     f"max_gpus {self.max_gpus} exceeds the {len(self.explicit_gpus)} explicit_gpus"
                 )
+        if self.borrow and (self.share_mem_gb > 0 or self.use_held):
+            raise ValueError("borrow excludes share_mem_gb and use_held")
 
 
 def _home_rel(path: Path) -> str:
@@ -376,6 +383,8 @@ def batch_spec(
                 req["hold_label"] = cfg.hold_label
         if gpu is not None:
             req["explicit_gpus"] = [gpu]
+        if cfg.borrow:
+            req["borrow"] = True
         stage = {
             "name": POOL_STAGE,
             "module": POOL_MODULE,

@@ -112,6 +112,26 @@ def test_pool_batch_spec_never_states_gpu_memory_unless_sharing(tmp_path):
     assert shared["stages"][0]["requirements"]["gpu_mem_gb"] == 20.0
 
 
+def test_borrowing_pools_ask_labkit_for_lendable_gpus_only(tmp_path):
+    rid = "20261213_jobq-camp_b0001"
+    spec = labkit.batch_spec(_cfg(tmp_path, borrow=True), rid, 1)
+    assert spec["stages"][0]["requirements"] == {
+        "gpus": 1, "cpus": 4, "nodes": ["tars", "viki"], "borrow": True
+    }
+    with pytest.raises(ValueError, match="borrow excludes share_mem_gb"):
+        _cfg(tmp_path, borrow=True, share_mem_gb=20.0)
+    with pytest.raises(ValueError, match="borrow excludes share_mem_gb and use_held"):
+        _cfg(tmp_path, borrow=True, use_held=True)
+
+
+def test_borrowing_pool_pinned_to_a_lendable_gpu_asks_for_both(tmp_path):
+    cfg = _cfg(tmp_path, borrow=True, nodes=("viki",), explicit_gpus=(1, 3), max_gpus=2)
+    pool = labkit.batch_spec(cfg, "20261216_jobq-camp_b0001", 1, gpu=3)["stages"][0]
+    assert pool["requirements"] == {
+        "gpus": 1, "cpus": 4, "nodes": ["viki"], "explicit_gpus": [3], "borrow": True
+    }
+
+
 POOL_SPEC_WITHOUT_HOLD_OPTIONS = """\
 run_set_id: 20261211_jobq-camp_b0007
 project: demo
